@@ -168,7 +168,9 @@ export const artex = flow('artex', async context => {
     // ② planner：读态势 → 挑能干的意图 → 派活 → 判 prove_goal
     const planner = agent('planner').model(model)
         .system('Read the graph (graphOverview/subgraph). Dispatch only intents whose prereqs are proven. '
-            + 'Each wake is fresh; the graph is your only memory. When goal proven, call markGoalProven.')
+            + 'Each wake is fresh; the graph is your only memory. '
+            + 'When every intent is done or skipped and no new work remains, call endShift with the worker count, then markGoalProven. '
+            + 'Do not dispatch the same work twice; workers block on take() until an END sentinel arrives—endShift is what lets them exit, so do not leave the crew hanging.')
         .use(graphOverview, readyIntents, dispatchIntent, endShift, updateIntentStatus, markGoalProven)
         .recall('none')
     // ③ worker：领意图 → 读图拿 targets → 真实执行 → fact/finding 写回图 → 留过程
@@ -188,7 +190,9 @@ export const artex = flow('artex', async context => {
         })
     // ④ enrich：DNS / HTTP 异步补全，写回资产图
     const enrich = agent('enrich').model(model)
-        .system('For each new asset, resolve DNS, fingerprint HTTP, probe services. Write back enriched records to the graph.')
+        .system('For each new asset, resolve DNS, fingerprint HTTP, probe services. Write back only genuinely discovered records to the graph. '
+            + 'Never re-insert an asset already in the graph; if probing yields nothing new, insert nothing. '
+            + 'File names and version strings are not hostnames—do not DNS-resolve them.')
         .use(insertAsset, ...mcp.tools)
         .recall('none')
     // ⑤ reporter：漏洞归并 + 统一报告
