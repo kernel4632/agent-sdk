@@ -1,15 +1,20 @@
 /*
  store 测试：json / queue / log / graph 四种的全部方法、schema 校验、scope 共享、
- 句柄名带 scope（name@scope）、onChange 订阅、useBackend 换持久化后端。
- store 注册表是模块级的：每个测试用自己的名字，互不串。
+ 句柄名带 scope（name@scope）、onChange 订阅、useBackend 换持久化后端、queue 跨 flow 的 IR 记录。
+ 隔离由代码担保：beforeEach 每个测试前跑 resetTestIsolation（换全新空后端 + 清空 states 注册表），
+ 测试互不串；名字只是标识（useBackend 测试按名字断言 key 字符串）。
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
-import { store, useBackend } from '../src/index.js'
-import { freshMemoryBackend, sleep, waitFor } from './helpers.js'
+import { store, useBackend, flow, blueprint } from '../src/index.js'
+import { resetTestIsolation, sleep, waitFor } from './helpers.js'
+
+// 隔离担保：store 注册表和后端都是模块级的——每个测试前换全新空后端 + 清空 states 注册表，
+// 测试互不串，不用靠记唯一名字（名字照用：useBackend 测试按名字断言 key 字符串）。
+beforeEach(resetTestIsolation)
 
 test('json：save 覆写、load 落 default、snapshot 是原始值', () => {
     const done = store.json('t-json-basic', { scope: 'task', default: false })
@@ -170,6 +175,10 @@ test('log：update——合并后重过 schema；非对象值空补丁不抹、�
     assert.equal(log.read(entry.id)?.value.n, 1)              // 原字段保留
     assert.throws(() => log.update(entry.id, { text: 42 }))   // 合并结果 { text: 42, n: 1 } 不过 schema：边界拒
     assert.equal(log.read(entry.id)?.value.text, 'a2')        // 被拒的那次 update 没生效
+    // 先校验后落状态：schema 不过的那次 update，importance 也不能动（一次失败两半都不生效）
+    log.update(entry.id, { importance: 9 })
+    assert.throws(() => log.update(entry.id, { importance: 8, text: 42 }))
+    assert.equal(log.read(entry.id)?.importance, 9)           // 抛错那次 importance 也没变
 
     const words = store.log('t-log-update-primitive', { scope: 'task' })   // LogStore<unknown>：value 可以是非对象
     words.append('hello')
@@ -274,15 +283,33 @@ test('graph：节点过 schema，未声明的类型直接报错', () => {
     assert.equal(world.readNode('asset', 'i1'), undefined)                       // 类型不对：查不到
 })
 
-test('graph：updateNode 合并后重新过 schema', () => {
+test('graph：updateNode 合并后重新过 schema；不能改节点类型', () => {
     const world = store.graph('t-graph-update', {
         scope: 'task',
-        nodes: { intent: z.object({ id: z.string(), status: z.enum(['pending', 'done']) }) },
+        nodes: {
+            intent: z.object({ id: z.string(), status: z.enum(['pending', 'done']) }),
+            asset: z.object({ id: z.string(), value: z.string() }),
+        },
     })
     world.addNode('intent', { id: 'i1', status: 'pending' })
     assert.equal(world.updateNode('intent', 'i1', { status: 'done' }).status, 'done')
     assert.throws(() => world.updateNode('intent', 'i1', { status: 'broken' }))
     assert.throws(() => world.updateNode('intent', 'ghost', {}))
+    // 类型在 addNode 定死（addNode 对同 id 换类型显式抛）：updateNode 的 types.set 也不能静默改类型
+    world.addNode('intent', { id: 'i2', status: 'pending' })
+    assert.throws(() => world.updateNode('asset', 'i2', { value: 'x' }), /已是类型 intent/)
+    assert.equal(world.readNode('intent', 'i2')?.status, 'pending')   // 抛错那次没生效：类型和值都还在
+})
+
+test('graph：updateNode 不改 id——patch 带不同 id 抛错，原节点原状态还在', () => {
+    const world = store.graph('t-graph-update-id', {
+        scope: 'task',
+        nodes: { intent: z.object({ id: z.string(), status: z.enum(['pending', 'done']) }) },
+    })
+    world.addNode('intent', { id: 'i1', status: 'pending' })
+    assert.throws(() => world.updateNode('intent', 'i1', { id: 'i2', status: 'done' }), /updateNode 不改 id/)
+    assert.equal(world.readNode('intent', 'i1')?.status, 'pending')   // 抛错那次没生效：原 id 原状态还在
+    assert.equal(world.readNode('intent', 'i2'), undefined)           // 新 id 也没冒出来
 })
 
 test('graph：边是一等记录——from 端查类型，to 端允许跨图 id', () => {
@@ -381,6 +408,38 @@ test('graph：subgraph 沿出边递归且容忍环；query / snapshot', () => {
     assert.equal(world.snapshot().edges.length, 4)                       // 具体形状：4 条边原样在快照里
 })
 
+test('graph：持久化 round-trip——读进程水合后邻接表重建，遍历 / ready 都真', () => {
+    const disk = new Map<string, unknown>()
+    useBackend({ load: key => disk.get(key), save: (key, value) => disk.set(key, value) })
+    const graphOpts = {
+        scope: 'task' as const,
+        nodes: { intent: z.object({ id: z.string(), status: z.enum(['pending', 'done']) }) },
+        edges: { prereq: { from: 'intent', to: 'intent' } },
+    }
+    // 写进程：建图落盘（addNode / addEdge 每次 persist 整图，含节点类型名和全部边）
+    const writer = store.graph('t-graph-round-w', graphOpts)
+    writer.addNode('intent', { id: 'scan', status: 'pending' })
+    writer.addNode('intent', { id: 'brute', status: 'pending' })
+    writer.addNode('intent', { id: 'loot', status: 'pending' })
+    writer.addEdge('prereq', 'brute', 'scan')
+    writer.addEdge('prereq', 'loot', 'scan')
+    // 读进程模拟：注册表按 name+scope 缓存状态，同进程里只有没建过的名字才走水合——
+    // 把写进程落盘的整图原样搬到读进程的 key 上，读进程从盘上读回。
+    disk.set('graph/t-graph-round-r@task', disk.get('graph/t-graph-round-w@task'))
+    const reader = store.graph('t-graph-round-r', graphOpts)
+    // 邻接表水合重建：出 / 入 / 子 / 父都真（空邻接表时这些全是空结果）
+    assert.deepEqual(reader.outgoing('brute', 'prereq'), ['scan'])
+    assert.deepEqual(reader.incoming('scan', 'prereq'), ['brute', 'loot'])
+    assert.deepEqual(reader.parents('scan', 'prereq').map(n => n.id).sort(), ['brute', 'loot'])
+    assert.deepEqual(reader.children('scan'), [])                     // scan 没有出边
+    // ready 不 vacuous：brute / loot 的 prereq（scan）还 pending，只有没有 prereq 出边的 scan 自己 ready
+    //（邻接表空的话 every 对空数组恒真，三个节点会全部 ready）
+    assert.deepEqual(reader.ready('intent', { edge: 'prereq' }).map(n => n.id), ['scan'])
+    assert.deepEqual(reader.subgraph('brute').nodes.map(n => n.id).sort(), ['brute', 'scan'])
+    assert.equal(reader.query({ node: 'intent' }).length, 3)
+    assert.equal(reader.snapshot().edges.length, 2)
+})
+
 test('scope：同名同 scope 是同一个 store，不同 scope 是不同 store', () => {
     const first = store.json('t-scope-shared', { scope: 'task', default: 0 })
     const second = store.json('t-scope-shared', { scope: 'task' })
@@ -406,51 +465,39 @@ test('onChange：store 变更通知订阅者，off 之后不再通知', () => {
 test('useBackend：写入走换上的后端，key 是 kind/name@scope', () => {
     const written: [string, unknown][] = []
     useBackend({ load: key => undefined, save: (key, value) => { written.push([key, value]) } })
-    try {
-        store.json('t-backend', { scope: 'global' }).save({ theme: 'dark' })
-        store.queue('t-backend-q', { scope: 'task' }).push('job')
-        assert.deepEqual(written, [
-            ['json/t-backend@global', { hasValue: true, value: { theme: 'dark' } }],   // json 存信封：hasValue 标记要活过进程
-            ['queue/t-backend-q@task', ['job']],                                        // queue 存裸值
-        ])
-    } finally {
-        freshMemoryBackend()                            // 换上一个全新的空后端：隔离本测试写的状态，后续测试各用各的名字，互不串
-    }
+    store.json('t-backend', { scope: 'global' }).save({ theme: 'dark' })
+    store.queue('t-backend-q', { scope: 'task' }).push('job')
+    assert.deepEqual(written, [
+        ['json/t-backend@global', { hasValue: true, value: { theme: 'dark' } }],   // json 存信封：hasValue 标记要活过进程
+        ['queue/t-backend-q@task', ['job']],                                        // queue 存裸值
+    ])
 })
 
 test('useBackend：round-trip——第一次创建从后端读回；换后端存量不迁移、新写入走新后端', () => {
     // 盘上预置 json 信封：后端存的是 { hasValue, value }，不是裸值
     const disk = new Map<string, unknown>([['json/t-backend-round@global', { hasValue: true, value: 'preloaded' }]])
-    try {
-        useBackend({ load: key => disk.get(key), save: (key, value) => { disk.set(key, value) } })
-        // 第一次创建从后端读回：load 是后端信封里的值，不是 undefined
-        assert.equal(store.json('t-backend-round', { scope: 'global' }).load(), 'preloaded')
-        // 换到另一个空后端：存量状态不再读后端（不迁移），新写入只走新后端
-        const other = new Map<string, unknown>()
-        useBackend({ load: key => other.get(key), save: (key, value) => { other.set(key, value) } })
-        store.json('t-backend-round', { scope: 'global' }).save('after')
-        assert.equal(store.json('t-backend-round', { scope: 'global' }).load(), 'after')   // 存量：状态留在内存
-        assert.deepEqual([...other.values()], [{ hasValue: true, value: 'after' }])        // 新写入走新后端（信封形）
-        assert.deepEqual(disk.get('json/t-backend-round@global'), { hasValue: true, value: 'preloaded' })   // 旧后端原样：存量没迁过去
-    } finally {
-        freshMemoryBackend()
-    }
+    useBackend({ load: key => disk.get(key), save: (key, value) => { disk.set(key, value) } })
+    // 第一次创建从后端读回：load 是后端信封里的值，不是 undefined
+    assert.equal(store.json('t-backend-round', { scope: 'global' }).load(), 'preloaded')
+    // 换到另一个空后端：存量状态不再读后端（不迁移），新写入只走新后端
+    const other = new Map<string, unknown>()
+    useBackend({ load: key => other.get(key), save: (key, value) => { other.set(key, value) } })
+    store.json('t-backend-round', { scope: 'global' }).save('after')
+    assert.equal(store.json('t-backend-round', { scope: 'global' }).load(), 'after')   // 存量：状态留在内存
+    assert.deepEqual([...other.values()], [{ hasValue: true, value: 'after' }])        // 新写入走新后端（信封形）
+    assert.deepEqual(disk.get('json/t-backend-round@global'), { hasValue: true, value: 'preloaded' })   // 旧后端原样：存量没迁过去
 })
 
 test('json：save(undefined) 的 hasValue 活过持久化——读进程 load 仍是 undefined，不落 default', () => {
     // 模拟两个进程：写进程 save(undefined) 落盘退出；读进程（本进程从没创建过的名字）从盘上读回
     const disk = new Map<string, unknown>([['json/t-json-undef-cross@global', { hasValue: true, value: undefined }]])
-    try {
-        useBackend({ load: key => disk.get(key), save: (key, value) => { disk.set(key, value) } })
-        // 读进程：读回信封，hasValue 是 true → load 给 undefined 不落 default（裸值带不过这个标记）
-        const reader = store.json<number | undefined>('t-json-undef-cross', { scope: 'global', default: 7 })
-        assert.equal(reader.load(), undefined)
-        // 写端同一形状：save(undefined) 往后端写信封 { hasValue: true, value: undefined }
-        store.json<number | undefined>('t-json-undef-cross-write', { scope: 'global', default: 7 }).save(undefined)
-        assert.deepEqual(disk.get('json/t-json-undef-cross-write@global'), { hasValue: true, value: undefined })
-    } finally {
-        freshMemoryBackend()
-    }
+    useBackend({ load: key => disk.get(key), save: (key, value) => { disk.set(key, value) } })
+    // 读进程：读回信封，hasValue 是 true → load 给 undefined 不落 default（裸值带不过这个标记）
+    const reader = store.json<number | undefined>('t-json-undef-cross', { scope: 'global', default: 7 })
+    assert.equal(reader.load(), undefined)
+    // 写端同一形状：save(undefined) 往后端写信封 { hasValue: true, value: undefined }
+    store.json<number | undefined>('t-json-undef-cross-write', { scope: 'global', default: 7 }).save(undefined)
+    assert.deepEqual(disk.get('json/t-json-undef-cross-write@global'), { hasValue: true, value: undefined })
 })
 
 test('graph：结构快照 snapshot() 就是 { nodes, edges }', () => {
@@ -477,4 +524,28 @@ test('queue：END 哨兵唤醒所有阻塞的 worker（ARTEX endShift 收工形�
     }))
     assert.deepEqual(taken.sort(), ['END', 'END', 'END', 'i1'])
     assert.equal(frontier.empty(), true)
+})
+
+test('queue 跨 flow：A 挂起 take、B push 唤醒——take op 落进 B 的 IR，B deserialize 不炸', async () => {
+    // 回归点：句柄捕获的是节点声明不是建句柄那个 flow 的节点 id。A 的 queue 节点是 n2（json n1 之后），
+    // B 的会话从头编号（queue = n1）；B 的 push 唤醒 A 挂起的等待者时，take op 必须落进 B 的 n1。
+    // 旧实现把 A 的 n2 拽进 B 的 IR——deserialize 时 validateIR 报「引用的 store 节点 n2 不存在」。
+    let taken: string | undefined
+    const a = flow('t-cross-a', async () => {
+        const flag = store.json('t-cross-flag', { scope: 'task' })   // A IR n1：json store 节点
+        const q = store.queue<string>('t-cross-q', { scope: 'task' })  // A IR n2：queue store 节点；take 在它上空队列挂起
+        void q.take().then(value => { taken = value })                // 挂起的等待者：等 B 的 push 唤醒
+        flag.save(1)                                                  // A IR n3：save op
+        return 'a-done'
+    })
+    await a.run()
+    const b = flow('t-cross-b', async () => {
+        const q = store.queue<string>('t-cross-q', { scope: 'task' })  // B IR n1：B 自己的 store 节点（同名同 scope 共享状态）
+        q.push('y')                                                   // B IR n2：push op；wake 同步记 n3 take op
+        return 'b-done'
+    })
+    await b.run()
+    assert.equal(taken, 'y')                                          // A 的等待者被 B 的 push 唤醒
+    const restored = blueprint.deserialize(b.serialize())             // 旧代码在这炸：take op 指向 A 的 n2，B 的 IR 里没有
+    assert.equal(restored.name, 't-cross-b')
 })

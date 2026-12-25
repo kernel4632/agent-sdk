@@ -10,34 +10,29 @@
 npm install agent-sdk @kernel4632/agent-core zod
 ```
 
-要求 Node >= 20。peer 依赖：`@kernel4632/agent-core`（模型调用引擎）、`zod`（工具参数和 store schema）。
+要求 Node >= 20（运行时，消费方吃 dist）。开发侧（跑测试 / 直跑 TS）要 Node >= 22.18：type stripping 从这版起默认开启，npm test 的 node --test 才认 *.test.ts（22.15–22.17 会发现零个测试文件、静默全过）；ts-resolve 加载器的 registerHooks 要 22.15。peer 依赖：`@kernel4632/agent-core`（模型调用引擎）、`zod`（工具参数和 store schema）。
 
 ## 四层心智模型
 
-| 层 | 是什么 | 导出 |
-|---|---|---|
-| 大脑 | 一个模型 + 一段 prompt + 一套工具 + 一套规则 | `agent` |
-| 接线 | TS 里把 agent 接起来 | `flow` `spawn` `repeat` `when` `ask` |
-| 记忆 | 跨 agent 共享的黑板 | `store` |
-| 存档 | 接线的保存/加载/可视化 | `blueprint` |
-
-一句话：**agent 是大脑，flow 是接线，store 是记忆，blueprint 是存档。**
+一句话：**agent 是大脑，flow 是接线，store 是记忆，blueprint 是存档。** when/spawn/repeat/ask 是接线时用的四个动词。四层全表（层 / 是什么 / 导出）见 plan.md「四层心智模型」。
 
 ## 快速上手
 
 ```ts
 import { agent, flow, store, repeat, ask, blueprint } from 'agent-sdk'
+import type { ToolDefinition } from 'agent-sdk'
 import { z } from 'zod'
 
 // 大脑：builder 写 spec（纯数据），instance 跑
+const searchParams = z.object({ q: z.string() })
 const worker = agent('worker')
   .model({ model: 'claude-sonnet-4-5', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-xxx', protocol: 'anthropic' })
   .system('Execute this intent. Write back every fact.')
   .use({
     name: 'search', description: '搜索',
-    parameters: z.object({ q: z.string() }),
-    run: async ({ q }) => ({ hits: [`hit: ${q}`] }),   // run 是普通 async 函数，工具执行环境用户自选
-  })
+    parameters: searchParams,
+    run: async ({ q }) => ({ hits: [`hit: ${q}`] }),   // q 自动是 string：satisfies 保住推导；run 是普通 async 函数，执行环境用户自选
+  } satisfies ToolDefinition<typeof searchParams>)
   .recall('none')
   .permissions({ order: 'last-wins', rules: [{ action: '*', resource: '*.env', effect: 'ask' }] })
 
@@ -70,13 +65,13 @@ const restored = blueprint.deserialize(json)  // 反序列化，照样能跑
 | 名字 | 是什么 | 常用形状 |
 |---|---|---|
 | `agent(name)` | builder 写 spec，instance 跑 | `.model() .system() .use() .recall() .permissions() .workingDir()` → `.run(input, {onEvent?})` / `.swap(spec)` / `.emit(event)` / `.stop()` / `.evaluate(action, resources)` |
-| `flow(name, body)` | TS 闭包编排，body 跑一遍记成 Blueprint | `body(context)` 里用四个动词；`.run(input)` / `.serialize()` / `.toGraph()` |
-| `store` | 跨 agent 共享黑板，name+scope 跨 flow 解析 | `store.json / queue / log / graph(name, {scope, schema?, ...})` |
-| `when(source, opts)` | 唯一订阅 API | 源：store 句柄 / 文件路径 / cron / 事件名；opts：`matcher?（仅事件源） agent? debounce? initial? run`。agent 所有源都记进 IR，重放靠 agent.run(payload) 驱动；事件源还按它过滤 emit |
+| `flow(name, body, ext?)` | TS 闭包编排，body 跑一遍记成 Blueprint | `body(context)` 里用四个动词；ext 是宿主自挂字段，经 `context.ext` 给 body；`.run(input)` / `.serialize()` / `.toGraph()` / `.cancelSubscriptions()`（取消上一次重放的 when 订阅，幂等）/ `ir`（当前 IR，只读） |
+| `store` | 黑板：json / queue / log / graph 四种共享状态，name+scope 跨 flow 解析 | `store.json / queue / log / graph(name, {scope, schema?, ...})` |
+| `when(source, opts)` | 唯一订阅 API：store / 文件 / cron / 事件四种源（源识别、选项、IR 记录与重放细节见 src/when.ts 文件头） | `when(source, { run })`，返回句柄：`cancel()` / `promise` / `events` / `ready` |
 | `spawn(fn, opts?)` | 独立根 | 单根给 `Handle`（promise + cancel + events），n 根给数组；`limit` 有界并发，`sync: true` boomerang |
 | `repeat(fn, opts?)` | 循环 + 重试 | `until? times? fallback?`，退出三档见下 |
-| `ask(prompt, schema, opts?)` | 人在环路 | `timeout? default? options? comment? event?`（卡片走哪个事件，默认 Elicitation）；人的回答走 `ask.answer(id, value)` |
-| `blueprint` | 存档三合一 | `.run(ir, input)` / `.serialize(ir)` / `.deserialize(json)` / `.toGraph(ir)` |
+| `ask(prompt, schema, opts?)` | 人在环路 | `timeout? default? options? comment? tool? event?`（tool = 卡片针对的工具名，matcher 按它过滤；event = 卡片走哪个事件，默认 Elicitation）；人的回答走 `ask.answer(id, value)` |
+| `blueprint` | 存档三合一 | `.run(ir, input)` / `.serialize(ir)` / `.deserialize(json)` / `.toGraph(ir)`；flow() / deserialize() 返回的 Blueprint 实例另有 `.cancelSubscriptions()`（取消上一次重放的 when 订阅，幂等）/ `ir`（当前 IR，只读） |
 
 store 四种各管一种访问模式：**json** 覆写快照（状态位）、**queue** 原子投递（任务流）、**log** append + 检索（过程流，可带 embedder）、**graph** 类型化节点 + 边 + 遍历（业务图：资产树、攻击链、依赖）。
 
@@ -128,14 +123,13 @@ useBackend({ load: key => db.read(key), save: (key, value) => db.write(key, valu
 
 ARTEX（AI 自主渗透，双业务图 + planner/worker 闭环）和 ADAS（meta agent 设计 agent）的完整编排见 `plan.md`。
 
-`examples/` 下有 11 个可跑示例：chat / pipeline / parallel / artex / adas / voyager / smallville / evolve / opencode / roo-code / claude-code
-（一个示例对应一种架构；`userland/` 是宿主自己组装的示范）。统一对本地假模型服务真跑：
+`examples/` 下是可跑示例（run-examples 自动发现，加一个文件即可；完整列表见 examples/ 目录；一个示例对应一种架构，`userland/` 是宿主自己组装的示范）。统一对本地假模型服务真跑：
 
 ```bash
 node --import ./scripts/ts-resolve.mjs scripts/run-examples.ts
 ```
 
-命令会先 build 再逐个执行示例。接真实模型：设 SDK_BASE_URL / SDK_API_KEY / SDK_MODEL 后跑同一条命令。
+命令会先 build 再逐个执行示例。接真实模型：设 SDK_BASE_URL / SDK_API_KEY / SDK_MODEL / SDK_PROTOCOL（chat / responses / anthropic / gemini，缺省 chat）/ SDK_ASK_TIMEOUT（ask 等回答的毫秒数，不设默认 60 秒；跑演示想不等真人就设短值）后跑同一条命令。
 
 ## 设计文档
 

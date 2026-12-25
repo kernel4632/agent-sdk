@@ -7,14 +7,14 @@
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { rmSync } from 'node:fs'
-import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 // FlowContext 从源码进口（type-only，运行时被剥掉）：全新 clone 没有 dist，'agent-sdk' 指到 dist 解析不到——鸡生蛋在这断
-import type { FlowContext } from '../index.ts'
+import type { FlowContext } from '../src/index.ts'
 // 验收契约单一登记处（tests/index.test.ts 用同一份）；.ts 说明符是 node 原生跑脚本的约定
 import { EXPECTED_EXPORTS } from './expected-exports.ts'
 import { sseBody } from './fake-model.ts'
+import { listen } from './listen.ts'                     // listen(0) 包成 promise：失败（EACCES / EADDRINUSE）reject 带原因，不静默挂死
 
 const root = fileURLToPath(new URL('../', import.meta.url))   // 项目根目录，按本文件位置算
 
@@ -34,8 +34,7 @@ const server = createServer((req, res) => {
         res.end(sseBody({ text: 'build-ok' }))
     })
 })
-await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-const port = (server.address() as AddressInfo).port          // listen(0) 成功后 address 必是 AddressInfo（带 port）
+const port = await listen(server)
 try {
     // 公共出口契约：导出集合与 EXPECTED_EXPORTS 精确相等（不只查存在——多了少了都算违规）
     const sdk = await import(pathToFileURL(join(root, 'dist', 'index.js')).href)

@@ -5,16 +5,17 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_* env 接真实模型。
 */
 
-import { agent, flow, store, when, spawn } from 'agent-sdk'
-
-import { model } from './model.js'
+import { agent, flow, store, when, spawn } from 'agent-sdk'  // 建 agent、flow、log 记忆流、cron 反思节拍、spawn 城镇角色
+import { model } from './model.js'                           // 共用模型配置（env 指模型服务）
 
 export const smallville = flow('smallville', async context => {
     const input = context.input as { goal?: string; query?: string }   // 边界收窄一次
     const memory = store.log('smallville-memory', { scope: 'task' })          // 记忆流：append + search
     const plan = store.json('smallville-plan', { scope: 'task', default: { goal: '', steps: [] as string[] } })
     const mayor = agent('mayor').model(model).system('Hierarchical planning: break the goal into steps.').recall('far')
-    const reflector = agent('reflector').model(model).system('Reflect on recent memory: what happened, what to remember.').recall('none')
+    const reflector = agent('reflector').model(model)
+        .system('Reflect on recent memory: what happened, what to remember.')
+        .recall('none')
 
     // 反思节拍：演示用每秒 cron（真实场景 '0 * * * * *' 每小时）；finally 收口取消，主体抛错也不留野定时器
     const tick = when('* * * * * *', { agent: mayor, run: at => { memory.append({ kind: 'tick', at }) } })
@@ -27,8 +28,10 @@ export const smallville = flow('smallville', async context => {
         const roles = ['innkeeper', 'merchant', 'guard']
         let seat = 0
         const handles = spawn(3, async () => {
-            const role = roles[seat++ % roles.length]
-            const townsperson = agent(role).model(model).system(`You are a ${role} in Smallville. Act on the plan.`).recall('none')
+            const role = roles[seat++ % roles.length]   // limit 3 不排队：3 根同步依次进 task，seat++ 同步自增保每根拿到不同角色
+            const townsperson = agent(role).model(model)
+                .system(`You are a ${role} in Smallville. Act on the plan.`)
+                .recall('none')
             return (await townsperson.run(plan.load())).text
         }, { limit: 3 })
         const actions = await Promise.all(handles.map(h => h.promise))

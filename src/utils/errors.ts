@@ -36,7 +36,7 @@ export class Cancelled extends Error {
 export class AskTimeoutError extends Error {
     readonly id: string
     constructor(id: string) {
-        super(`ask ${id} timed out without default`)
+        super(`ask ${id} 超时没人答，也没给 default`)
         this.name = AskTimeoutError.name
         this.id = id
     }

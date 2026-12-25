@@ -7,23 +7,26 @@
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
 import { agent, flow, store, when, spawn, repeat, ask, blueprint, Agent, IR_VERSION } from '../src/index.js'
 import type { BlueprintIR, IRNode, GraphEdgeRecord } from '../src/index.js'
-import { mockServer, serverModel, script, modelOf, sleep, waitFor, lastAnswer } from './helpers.js'
+import { resetTestIsolation, mockServer, serverModel, script, modelOf, sleep, waitFor, lastAnswer } from './helpers.js'
+
+// 隔离担保：store 注册表 / bus 订阅 / ask 待答表都是模块级——每个测试前清一遍，测试互不串（句柄都在测试体内建）。
+beforeEach(resetTestIsolation)
 
 test('serialize：JSON IR 带 kind / version / name / nodes / edges', async () => {
     const { model } = script([{ text: 'x' }])
     const f = flow('bp-basic', async context => (await agent('worker').model(modelOf(model)).run(context.input)).text)
     await f.run('go')
-    const ir: BlueprintIR = JSON.parse(f.serialize())
-    assert.equal(ir.kind, 'blueprint')
-    assert.equal(ir.version, IR_VERSION)
-    assert.equal(ir.name, 'bp-basic')
-    assert.ok(Array.isArray(ir.nodes) && ir.nodes.length > 0)
-    assert.ok(Array.isArray(ir.edges))
+    const ir: BlueprintIR = JSON.parse(f.serialize())                // serialize 出 JSON 字符串，parse 成 IR 断言
+    assert.equal(ir.kind, 'blueprint')                               // kind 判别：deserialize 白名单的第一关
+    assert.equal(ir.version, IR_VERSION)                             // IR 版本号：和 src/index.ts 的单一 const 一致
+    assert.equal(ir.name, 'bp-basic')                                // flow 名原样进 IR
+    assert.ok(Array.isArray(ir.nodes) && ir.nodes.length > 0)        // agent 和 run 都记成了节点
+    assert.ok(Array.isArray(ir.edges))                               // edges 数组恒在（这个例子是空的）
 })
 
 test('deserialize：round-trip IR 一致；非蓝图 JSON 拒绝', async () => {
@@ -58,7 +61,7 @@ test('toGraph：节点带人话标签，边带 source / target / kind，params �
     assert.equal(labelOf('store'), 'store:t-bp-viz-flag')               // store 标签：基名（scope 在 IR 里另记一个字段）
     assert.equal(labelOf('agent'), 'worker')
     assert.equal(labelOf('run'), 'run:worker')
-    assert.equal(labelOf('op'), 'save:n1')                    // op 标签：操作名:store 节点 id
+    assert.equal(labelOf('op'), 'save:t-bp-viz-flag')         // op 标签：操作名:store 名（toGraph 扫 store 节点把流水号 id 换回名字）
     assert.equal(labelOf('spawn'), 'spawn×2')
     assert.equal(labelOf('repeat'), 'repeat×3')
     assert.ok(graph.nodes.every(n => n.id && n.data))         // 每个节点带 IR 原文
@@ -242,12 +245,12 @@ test('重放：when 事件源重订阅回总线带 agent 过滤——只有记�
         // 唤醒的 run 收尾发 Stop：订阅在 StopFailure 上，不成环。
         await assert.rejects(restored.run(), /permissions denied/)
         assert.equal(server.requests.length, 4)
-        // StopFailure 的载荷（{ error }）进了唤醒的请求：最后一条 user 消息就是它（JSON.stringify 整包会双重转义，取消息原文断言）
+        // StopFailure 的载荷（{ reason }）进了唤醒的请求：最后一条 user 消息就是它（JSON.stringify 整包会双重转义，取消息原文断言）
         const wakeMessages = (server.requests[3] as { messages: { role: string; content?: unknown }[] }).messages
-        assert.match(String(wakeMessages.at(-1)?.content), /"error"/)
+        assert.match(String(wakeMessages.at(-1)?.content), /"reason"/)
         // 别的 instance 的 emit：agent 过滤拦住（重放的订阅只认重放实例，原 flow 订阅只认原实例）
         const notifier = agent('notifier')
-        await notifier.emit('StopFailure', { error: '别的实例' })
+        await notifier.emit('StopFailure', { reason: '别的实例' })
         await sleep(120)
         assert.equal(server.requests.length, 4)                  // 没醒
         restored.cancelSubscriptions()
@@ -312,7 +315,7 @@ test('when matcher：flow 内 RegExp 进不了 IR 记录端直接抛；字符串
         assert.equal(whenNode?.matcher, 'permissions*')            // 字符串 matcher 原样进 IR
         const restored = blueprint.deserialize(f.serialize())
         // 重放：when 先重订阅（agent = 重放实例），run 节点重跑 → #3 git deny → #4 settled 收尾 →
-        // run 因 denials 抛 NonRetryable → StopFailure { error, reason }，reason 'permissions denied: …'
+        // run 因 denials 抛 NonRetryable → StopFailure { reason }，'permissions denied: …'
         // 命中 matcher 'permissions*' → 唤醒 agent.run(payload) → #5 settled 收尾。
         // 唤醒的 run 成功收尾发 Stop：订阅在 StopFailure 上，不成环。
         await assert.rejects(restored.run(), /permissions denied/)
@@ -450,6 +453,28 @@ test('graph 声明进 IR：节点类型转 JSON Schema，边声明纯数据原�
     assert.deepEqual(storeNode.edges, { parentOf: { from: 'asset', to: 'asset' } })
 })
 
+test('重放：graph 的 passthrough 节点 schema——IR 占位保键（JSON 不丢类型），重放 addNode 不报未声明', async () => {
+    const f = flow('bp-graph-passthrough', async () => {
+        const world = store.graph('t-bp-gs-passthrough', {
+            scope: 'task',
+            nodes: { asset: { parse: (value: unknown) => value } },   // passthrough：非 zod 实例，转不成 JSON Schema
+        })
+        world.addNode('asset', { id: 'a1', value: 'v1' })
+        return 'ok'
+    })
+    await f.run('go')
+    const ir: BlueprintIR = JSON.parse(f.serialize())
+    const storeNode = ir.nodes.find((n): n is Extract<IRNode, { kind: 'store' }> => n.kind === 'store')
+    assert.ok(storeNode, 'store 节点在 IR 里')
+    assert.deepEqual(Object.keys(storeNode.nodes ?? {}), ['asset'])   // 占位 true 保住键：JSON.stringify 不丢 undefined 键
+    assert.equal(storeNode.nodes?.asset, true)
+    // 重放：类型表按 IR 的键建（passthrough parse），addNode op 重放不报「未声明的节点类型」
+    const restored = blueprint.deserialize(f.serialize())
+    await restored.run()
+    const live = store.graph('t-bp-gs-passthrough', { scope: 'task', nodes: { asset: { parse: (value: unknown) => value } } })
+    assert.equal(live.readNode('asset', 'a1')?.value, 'v1')          // 原节点 + 重放的 addNode 都在
+})
+
 test('重放：spawn / repeat 节点不再展开，子结构按记录顺序线性重放', async () => {
     const replies = ['f1', 'f2', 'f3', 'r1', 'r2', 'r3']
     const server = await mockServer(replies.map(text => ({ text })))
@@ -583,6 +608,11 @@ test('IR 白名单：deserialize 在系统边界校验——未知节点 kind / 
     const graphStore = { id: 's1', kind: 'store', type: 'graph', name: 'g', nodes: {} }
     const shortArgs = { id: 'o1', kind: 'op', store: 's1', op: 'addEdge', value: ['x', 'y'] }
     reject({ ...base, nodes: [graphStore, shortArgs] }, /IR 校验失败/)
+    // 重复 agent 名：spec.name 是 run.agent / when.agent 的引用键，重放先到先得会静默吞掉后一份
+    reject({ ...base, nodes: [
+        { id: 'a1', kind: 'agent', spec: { name: 'worker' } },
+        { id: 'a2', kind: 'agent', spec: { name: 'worker' } },
+    ] }, /重复的 agent 名 worker/)
     // op ↔ store 类型对应（OP_DEFS 单一表）：queue 的 push 挂在 log store 上点名
     const logStore = { id: 's2', kind: 'store', type: 'log', name: 'l' }
     const pushOnLog = { id: 'o1', kind: 'op', store: 's2', op: 'push', value: 'x' }

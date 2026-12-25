@@ -4,10 +4,13 @@
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { repeat, store, when, agent, NonRetryable, isNonRetryable } from '../src/index.js'
-import { waitFor, script, modelOf, bash } from './helpers.js'
+import { resetTestIsolation, waitFor, script, modelOf, bash } from './helpers.js'
+
+// 隔离担保：store 注册表 / bus 订阅 / ask 待答表都是模块级——每个测试前清一遍，测试互不串（句柄都在测试体内建）。
+beforeEach(resetTestIsolation)
 
 test('until：循环到条件真，返回那轮的结果，task 拿到尝试次数', async () => {
     const attempts: number[] = []
@@ -26,9 +29,11 @@ test('until 一直不真、times 用完没出错：返回最后一次成功的�
     assert.equal(result, 3)
 })
 
-test('times：0 / NaN 入口就抛清晰错误（循环不跑却返回 undefined 是撒谎）', async () => {
-    await assert.rejects(repeat(() => 1, { times: 0 }), /times 必须 ≥ 1/)
-    await assert.rejects(repeat(() => 1, { times: NaN }), /times 必须 ≥ 1/)
+test('times：0 / NaN / 小数 / Infinity 入口就抛清晰错误', async () => {
+    await assert.rejects(repeat(() => 1, { times: 0 }), /times 必须是 ≥ 1 的整数/)
+    await assert.rejects(repeat(() => 1, { times: NaN }), /times 必须是 ≥ 1 的整数/)
+    await assert.rejects(repeat(() => 1, { times: 2.5 }), /times 必须是 ≥ 1 的整数/)       // 小数：跑整 2 轮 IR 却记 2.5
+    await assert.rejects(repeat(() => 1, { times: Infinity }), /times 必须是 ≥ 1 的整数/)  // Infinity 进 IR 变 null
 })
 
 test('times：第一次成功就返回（重试契约，吃掉 agent-core 的 .retry）', async () => {
@@ -100,7 +105,7 @@ test('什么都不给 = 无限循环：成功也进下一轮，靠阻塞的 take
     assert.equal(rounds, 3)
 })
 
-test('消息循环：run 抛错（permissions deny NonRetryable），消息仍被消费计数，循环不死锁（N3 形状）', async () => {
+test('消息循环：run 抛错（permissions deny NonRetryable），消息仍被消费计数，循环不死锁', async () => {
     // 模型第一笔调被 deny 的 Bash(git push)：core 写拒绝结果、模型收尾，run() 结束时抛 NonRetryable。
     // 不 catch 的话：repeat 吃掉错误进下一轮，队列已空，take 永久阻塞——死锁。catch 记下、计数照增。
     const { model } = script([{ calls: [{ name: 'Bash', input: { command: 'git push origin' }, id: 'c1' }] }, { text: 'x' }])
@@ -129,12 +134,15 @@ test('消息循环：run 抛错（permissions deny NonRetryable），消息仍�
     assert.equal(failures.length, 1)                         // 第一笔抛 NonRetryable；第二笔脚本用完回文字，成功
 })
 
-test('消息循环：UserPromptSubmit blocked——消息仍被消费计数，run 跳过（N-P 形状）', async () => {
+test('消息循环：UserPromptSubmit blocked——消息仍被消费计数，run 跳过', async () => {
     const { model, calls } = script([{ text: 'ran' }])
     const main = agent('blocked-loop').model(modelOf(model))
     const inbox = store.queue('t-loop-blocked-inbox', { scope: 'task' })
     inbox.pushAll(['hello', 'world'])
-    const h = when('UserPromptSubmit', { agent: main, run: ({ prompt }: { prompt?: string }) => prompt === 'hello' ? { decision: 'blocked' } : undefined })
+    const h = when('UserPromptSubmit', {
+        agent: main,
+        run: ({ prompt }: { prompt?: string }) => prompt === 'hello' ? { decision: 'blocked' } : undefined,
+    })
     let processed = 0
     let ran = 0
     await repeat(async () => {

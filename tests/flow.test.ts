@@ -5,12 +5,15 @@
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
-import { agent, flow, store, when, spawn, repeat, ask } from '../src/index.js'
+import { agent, flow, store, when, spawn, repeat, ask, blueprint } from '../src/index.js'
 import type { BlueprintIR, IRNode, SerializedTool } from '../src/index.js'
-import { script, modelOf, echo } from './helpers.js'
+import { resetTestIsolation, script, modelOf, echo, mockServer, serverModel } from './helpers.js'
+
+// 隔离担保：store 注册表 / bus 订阅 / ask 待答表都是模块级——每个测试前清一遍，测试互不串（句柄都在测试体内建）。
+beforeEach(resetTestIsolation)
 
 // byKind：按 kind 过滤 IR 节点并收窄到那个 IRNode 成员（泛型下 filter 的类型谓词不化简，cast 是边界）。
 const byKind = <K extends IRNode['kind']>(ir: BlueprintIR, kind: K) =>
@@ -106,6 +109,39 @@ test('记录：agent 实例成 agent 节点（spec 可序列化形），run 成 
     assert.ok(ir.edges.some(e => e.kind === 'ref' && e.from === runs[0].id && e.to === agents[0].id))
 })
 
+test('记录：同名多实例——运行时独立各带 history，IR 按名折成一个 agent 节点，重放合并成一个实例', async () => {
+    const server = await mockServer([{ text: 'one' }, { text: 'two' }])
+    try {
+        const f = flow('rec-dedup', async () => {
+            store.json('t-flow-dedup', { scope: 'task', default: 0 })     // 同名同 scope 调两次工厂
+            store.json('t-flow-dedup', { scope: 'task', default: 0 })
+            const workerA = agent('worker').model(serverModel(server.baseURL))   // 同名两个实例：运行时各自独立
+            const workerB = agent('worker').model(serverModel(server.baseURL))
+            await workerA.run('a')
+            await workerB.run('b')
+            return 'ok'
+        })
+        await f.run('go')
+        // 运行时分叉：两个独立实例各自追加——workerB 的请求里只有自己的 'b'，没带 workerA 的 'a'
+        //（运行时若像 store 那样真共享，这里会是 'a' + 'b' 两条 user 消息）
+        const workerBUsers = (server.requests[1] as { messages: { role?: string }[] }).messages
+            .filter(message => message.role === 'user')
+        assert.equal(workerBUsers.length, 1)
+        const ir: BlueprintIR = JSON.parse(f.serialize())
+        assert.equal(byKind(ir, 'store').length, 1)                       // 同名同 scope：共用一个 store 节点
+        assert.equal(byKind(ir, 'agent').length, 1)                       // 同名实例：IR 折成一个 agent 节点（先到先得）
+        assert.equal(byKind(ir, 'run').length, 2)
+        // 重放合并成一个实例：两次 run 都打在同一个 Agent.from 实例上——第二次 run 已经看得见 'a'，
+        // 原 workerB 的独立对话在重放里丢失（flow.ts recordAgentInstance 的契约）
+        await blueprint.deserialize(f.serialize()).run('go')
+        const replayedUsers = (server.requests[3] as { messages: { role?: string }[] }).messages
+            .filter(message => message.role === 'user')
+        assert.equal(replayedUsers.length, 2)
+    } finally {
+        await server.close()
+    }
+})
+
 test('记录：for 静态展开照实际执行记', async () => {
     const { model } = script([{ text: 'x' }])
     const f = flow('rec-loop', async () => {
@@ -134,18 +170,18 @@ test('记录：spawn / repeat / when / ask 各成节点；子结构挂父节点�
         const asker = when('Notification', { matcher: 'Bash*', run: () => {} })
         asker.cancel()
         return await ask('confirm?', z.object({ ok: z.boolean() }),
-            { default: { ok: true }, timeout: 20, options: ['y', 'n'], comment: true })
+            { default: { ok: true }, timeout: 20, options: ['y', 'n'], comment: true, tool: 'Bash' })
     })
     assert.deepEqual(await f.run('go'), { ok: true })
     const ir: BlueprintIR = JSON.parse(f.serialize())
 
     // spawn 节点：count / limit 原样记
-    const sp = byKind(ir, 'spawn')[0]
-    assert.deepEqual({ count: sp.count, limit: sp.limit }, { count: 2, limit: 1 })
+    const spawnNode = byKind(ir, 'spawn')[0]
+    assert.deepEqual({ count: spawnNode.count, limit: spawnNode.limit }, { count: 2, limit: 1 })
     // repeat 节点：times 是值，until / fallback 是闭包只记有无
-    const rep = byKind(ir, 'repeat')[0]
+    const repeatNode = byKind(ir, 'repeat')[0]
     assert.deepEqual(
-        { times: rep.times, until: rep.until, fallback: rep.fallback },
+        { times: repeatNode.times, until: repeatNode.until, fallback: repeatNode.fallback },
         { times: 3, until: true, fallback: true },
     )
     // when 节点：store 源记 qualified 句柄名（handle.name 原样，唯一）；手写 IR 也可用 store 节点 id，
@@ -156,15 +192,15 @@ test('记录：spawn / repeat / when / ask 各成节点；子结构挂父节点�
     assert.equal(whenNodes[0].initial, true)
     assert.equal(whenNodes[1].source, 'Notification')
     assert.equal(whenNodes[1].matcher, 'Bash*')
-    // ask 节点：prompt / options / default / timeout / comment 原样记（schema 是闭包，不进 JSON）；
+    // ask 节点：prompt / tool / options / default / timeout / comment 原样记（schema 是闭包，不进 JSON）；
     // event 没给：不记，重放默认 Elicitation
     const asked = byKind(ir, 'ask')[0]
     assert.deepEqual(
         {
-            prompt: asked.prompt, options: asked.options, default: asked.default,
+            prompt: asked.prompt, tool: asked.tool, options: asked.options, default: asked.default,
             timeout: asked.timeout, comment: asked.comment,
         },
-        { prompt: 'confirm?', options: ['y', 'n'], default: { ok: true }, timeout: 20, comment: true },
+        { prompt: 'confirm?', tool: 'Bash', options: ['y', 'n'], default: { ok: true }, timeout: 20, comment: true },
     )
     assert.equal(asked.event, undefined)
     // spawn 的子结构挂 spawn 节点下：1 个 agent 节点 + 2 个 run 节点 = 3 条 control 边
@@ -262,4 +298,28 @@ test('并发：两个 flow 同时跑，记录会话各拿各的（ALS 不串）'
     assert.equal(byKind(irB, 'agent')[0].spec.name, 'wb')
     assert.deepEqual(irA.nodes.map(n => n.kind), ['agent', 'run'])
     assert.deepEqual(irB.nodes.map(n => n.kind), ['agent', 'run'])
+})
+
+test('记录：body 抛错（不 catch）失败 run 也进 IR——serialize 有 agent+run 节点，错误照抛，重放照抛', async () => {
+    const f = flow('rec-failed-run', async () => {
+        const broken = agent('no-model')                  // 不 .model()：run 开工时 buildConfig 抛（点名缺 model）
+        await broken.run('go')                            // recordRun 在抛之前已把 agent + run 节点记进记录会话
+        return 'unreachable'
+    })
+    await assert.rejects(f.run('go'), /没有设置 model/)
+    const ir: BlueprintIR = JSON.parse(f.serialize())     // 失败 run 的 IR 不丢：失败前记下的结构照常进 IR
+    assert.deepEqual(ir.nodes.map(n => n.kind), ['agent', 'run'])
+    assert.equal(byKind(ir, 'run')[0].agent, 'no-model')
+    // 重放照跑、失败照抛：同一处同一错
+    await assert.rejects(blueprint.deserialize(f.serialize()).run('go'), /没有设置 model/)
+})
+
+test('记录：body 同步抛错（不在 async 里）也进 IR——抛前记下的结构不丢', async () => {
+    const f = flow('rec-sync-throw', () => {
+        store.json('t-flow-sync-throw', { scope: 'task' })   // 记一个 store 节点
+        throw new Error('sync boom')                          // 同步抛：recording.run 当场抛，runRecording 的 try 接住
+    })
+    await assert.rejects(f.run(), /sync boom/)
+    const ir: BlueprintIR = JSON.parse(f.serialize())
+    assert.deepEqual(ir.nodes.map(n => n.kind), ['store'])   // 抛前记下的结构照常进 IR
 })

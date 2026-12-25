@@ -11,12 +11,14 @@
 
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import type { JsonStore } from 'agent-sdk'
+import type { JsonStoreWithDefault } from 'agent-sdk'
 
 export type Checkpoint = { id: string; commit: string; message: string }
 
-export function checkpoint(workdir: string, marks?: JsonStore<Record<string, Checkpoint>>) {
+export function checkpoint(workdir: string, marks?: JsonStoreWithDefault<Record<string, Checkpoint>>) {
     const git = (...args: string[]) => execFileSync('git', ['-C', workdir, ...args], { encoding: 'utf8' }).trim()
+    // marks 不传 = 空表（可选本身就是空表的表达）：?? {} 只在 marks 缺席时生效，不是死防御。
+    // 不传 marks 时 save 照常 commit 并返回 mark，但记录无处落、log() 恒为空——要留痕就传 store.json。
     const read = () => marks?.load() ?? {}
     return {
         // edit 前留退路：全量 commit（允许空提交，首次也有锚点）。

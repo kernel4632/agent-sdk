@@ -3,22 +3,23 @@
 ## 结构
 
 ```
-index.ts                包入口，只 re-export src/index.ts
-package.json            版本、依赖、dist 出口（main/types/exports 指 dist）
+package.json            版本、依赖、dist 出口（main/types/exports 指 dist/index.js = src/index.ts 的编译产物）
 tsconfig.json           开发检查（types:["node"] 必须显式列，TS7 起不自动收录 @types）
 tsconfig.build.json     构建配置，产出 dist/（js + d.ts）
 README.md               面向调用者
 plan.md                 设计文档：四层模型、API 全表、完整例子
 src/
-  index.ts              唯一公共出口：八主体 + Agent + useBackend + qualify + DEFAULT_SCOPE + IR_VERSION + 错误工具 + LIFECYCLE_EVENTS + 八个枚举 const
-                        （运行时导出集合，单一登记处是 EXPECTED_EXPORTS）+ export type * from types
+  index.ts              唯一公共出口：八主体 + Agent + useBackend + clearStates + qualify + DEFAULT_SCOPE + IR_VERSION + 错误工具 + integerAtLeast + LIFECYCLE_EVENTS + 九个枚举 const
+                        （运行时导出集合，单一来源就是本文件，EXPECTED_EXPORTS 从它解析）+ export type * from types
   types.ts              公共类型枢纽：调用方和主体都从这里进口类型。说实话——它不是物理定义地：
                         主体自己的类型定义在主体文件（IR 在 blueprint.ts、SpawnOpts 在 spawn.ts、
                         StoreBackend 在 store.ts、StoreLike 在 when.ts、FlowContext 在 flow.ts、
                         Recorder 在 utils/recording.ts），types.ts 转出口 + 定义纯公共契约
                         （AgentSpec / 四种 store / 权限 / LIFECYCLE_EVENTS const，事件名类型从它推导）；
                         types.ts 自己零值导入，是导入图的根
-  agent.ts              agent() builder、Agent 类（静态 from）、run/swap/stop/emit、zod → agent-core Tool 转换
+  agent.ts              agent() builder、Agent 类（静态 from）、run/swap/stop/emit、buildConfig / toCoreInput
+  memory.ts             system 的 memory 四段拼装（project / user / rules / auto）：读文件拼在 prompt 后，缺文件不报错（从 agent.ts 拆出，只被它消费）
+  tools.ts              .use() 条目 → agent-core Tool 转换（buildTools / toCoreTool / placeholderTool，从 agent.ts 拆出，只被它消费）
   permissions.ts        permissions 引擎：evaluate、规则匹配（通配符/gitignore/regex）、last-wins/tiered、组展开、bare deny 移除、BASE_POLICY
   flow.ts               flow()、记录模式（ALS 记录会话）、store/agent 包装、installRecorder 装记录实现
   store.ts              store 四工厂（公共导出名 store 不动）；name+scope 注册表跨 flow 共享；memory 默认后端 + useBackend 插件
@@ -30,12 +31,18 @@ src/
   utils/
     errors.ts           NonRetryable / Cancelled + isNonRetryable / isCancelled / isAskTimeout（都从包入口导出）
     recording.ts        记录注册表：Recorder 接口 + installRecorder；flow.ts 装实现，组合子读
-    match.ts            通配符 / regex / subject 匹配（when 事件 matcher、agent 资源匹配、permissions fileRegex 转写共用）
-    plain-object.ts     isPlainObject 普通对象判断（permissions 组选项形和 agent 挖资源串共用）
+    match.ts            通配符 / regex / subject 匹配（when 事件 matcher、permissions 资源匹配 / fileRegex 转写、tools 与 memory 通配过滤共用）
+    plain-object.ts     isPlainObject 普通对象判断（permissions 组选项形、agent 挖资源串、api-key 下钻共用）
     event-stream.ts     eventStream：队列 + 异步迭代器，Handle.events 的实现
-    json-schema.ts      jsonSchemaOf：zod → draft-7 JSON Schema 单一来源；转不动返回 undefined，兜底由调用方定
+    json-schema.ts      jsonSchemaOf：zod → draft-7 JSON Schema 单一来源；转不动返回 undefined，兜底由调用方定；
+                        toolSchemaOf：工具 parameters 三步策略（zod → 现成 JSON Schema → 抛）也在这里（tools.ts / blueprint.ts 消费）
+    api-key.ts          stripApiKey：递归剥所有 apiKey 键（store json default / ask default / serializeSpec 进 IR 前共用一份）
+    integer-at-least.ts 整数边界校验（min 参数默认 1；spawn 的 n/limit、repeat 的 times、store 的 topK/n 共用一份；从包根导出 integerAtLeast，examples 的入参检查也用它）
+    sentinel.ts        哨兵对象 noUse：spec.use 没给时当 WeakMap 键（tools.ts 与 permissions.ts 两处缓存共用一份）
 tests/
-  helpers.ts            测试夹具：script() 假模型、mockServer() 本地 HTTP 假服务、waitFor / tempDir
+  helpers.ts            测试夹具：script() 假模型、mockServer() 本地 HTTP 假服务、waitFor / tempDir、echo / bash 假工具、
+                        resetTestIsolation 测试隔离入口（每个测试文件 beforeEach 调：换后端 + 清 states / bus 订阅 / ask 待答 / memory 缓存），
+                        另有 modelOf / serverModel / lastAnswer / systemOf / toolNames / sleep / streamOf / chunksOf 等断言工具（全量见文件头）
   index.test.ts         包入口契约：运行时导出集合（对 EXPECTED_EXPORTS）、挂载点（ask.answer / blueprint 四件 / Agent.from ...）
   loader.test.ts        ts-resolve 加载器：.js 说明符改指 .ts（派生类字段由 Node 剥离器原生认）
   derived-fixture.ts    loader.test 的夹具（不是 *.test.ts，node --test 不单独跑）
@@ -51,13 +58,14 @@ tests/
 scripts/
   build.ts              npm run build：tsc 产出 dist + 产物自检（导出集合 + 一条真 flow 对本地假模型）
   fake-model.ts         假模型服务共用夹具：OpenAI chat 协议 SSE 回复体生成（build / run-examples / tests helpers 共用）
-  expected-exports.ts   公共出口验收契约：运行时导出的单一登记处（tests/index.test 和 build 自检都 import）
-  check-imports.ts      导入方向检查：utils 叶子、types.ts 是根、值导入环、examples 不深链 src
+  listen.ts             本地假服务共用 listen：listen(0) 包成 promise 回端口号，EACCES / EADDRINUSE reject 带原因不静默挂死（build / run-examples / tests helpers 共用）
+  expected-exports.ts   公共出口验收契约：从 src/index.ts 源码解析运行时导出名（tests/index.test 和 build 自检都 import）
+  check-imports.ts      导入方向检查：utils 叶子、types.ts 是根、值导入环、主体类型导入只认 types.ts、examples 不深链 src、op 记录点核对（OP_DEFS 每个键必须在 store.ts 源码出现 op: '<键>'）
   run-examples.ts       examples 全量真跑：本地假模型服务分派回复，11 个示例逐个执行
   ts-resolve.mjs        node 直跑 .ts 的加载器：.js 说明符改指 .ts（其余 TS 语法 Node 剥离器原生认）
 examples/
   chat.ts pipeline.ts parallel.ts artex.ts adas.ts voyager.ts smallville.ts evolve.ts opencode.ts roo-code.ts claude-code.ts model.ts
-  model.ts              示例共用的模型配置（SDK_MODEL / SDK_BASE_URL / SDK_API_KEY / SDK_ASK_TIMEOUT 四个 env；run-examples 指本地假服务）
+  model.ts              示例共用的模型配置 + ask 超时（SDK_MODEL / SDK_BASE_URL / SDK_API_KEY / SDK_ASK_TIMEOUT 四个 env；run-examples 指本地假服务）
   userland/             宿主项目自己组装的示范，不属于 SDK 公共 API（approvals / scanner / tasks / teams / checkpoint / os-sandbox / session / route / tool）
 ```
 
@@ -71,23 +79,26 @@ examples/
   （recordNode / forkRecording / recordAgent / recordRun）。
 - 组合子（store / when / spawn / repeat / ask）从 utils/recording 拿记录函数，**不直接 import flow.js**——
   flow.ts 导入 blueprint / store / agent，直接互导成环，入口加载顺序一变绑定就可能没初始化。
-- permissions.ts 单一消费者：只被 agent.ts 用（tool-approve 拦截点）。因 agent.ts 已经太大才单拆——
+- permissions.ts 两个消费者：agent.ts（tool-approve 接线）和 tools.ts（组展开 groupMembers/groupNames）。因 agent.ts 已经太大才单拆——
   合并回去 agent.ts 会继续膨胀，且规则匹配（通配符 / gitignore / regex / last-wins / tiered）自己就是一套完整逻辑。
+- memory.ts / tools.ts 同理从 agent.ts 单拆（都只被 agent.ts 消费）：memory 四段拼装和 .use() → core Tool 转换
+  各自是一套完整逻辑，合并回去 agent.ts 会继续膨胀。
 - 现状：全部组合子经 utils/recording，src 当前零值导入环。
-- 类型只从 types.ts 进：主体文件 `import type ... from './types.js'`；types.ts 从主体文件转出口已落地的类型（IR、SpawnOpts、StoreBackend 等），调用方只认 `agent-sdk` 一个进口。
+- 类型只从 types.ts 进：主体文件 `import type ... from './types.js'`（check-imports 规则 5 查这条）；types.ts 从主体文件转出口已落地的类型（IR、SpawnOpts、StoreBackend 等），调用方只认 `agent-sdk` 一个进口。
 
 ## 公共出口契约
 
-`src/index.ts` 运行时导出集合，单一登记处是 `scripts/expected-exports.ts` 的 `EXPECTED_EXPORTS`：
+`src/index.ts` 运行时导出集合，单一来源就是 index.ts 本身（`scripts/expected-exports.ts` 从它的源码解析出 `EXPECTED_EXPORTS`）：
 
 - 八个主体：agent / flow / store / when / spawn / repeat / ask / blueprint
-- `Agent` 类 + `useBackend` + `qualify`（基名@scope 拼接，IR / 重放 / 测试同一拼法）+ `DEFAULT_SCOPE`（不传 scope 时的默认，'session'）+ `IR_VERSION`（IR 版本号的单一 const）+ `LIFECYCLE_EVENTS`（事件名全集的运行时 const）
-- 八个枚举 const（types.ts 单一来源，对应类型由它们推导）：MODEL_PROTOCOLS / RECALL_MODES / PERMISSION_EFFECTS / PERMISSION_ORDERS / PERMISSION_MODES / ASK_DECISIONS / ASK_EVENTS / SCOPES
+- `Agent` 类 + `useBackend` + `clearStates`（清空 states 注册表和内置 memory 后端，测试隔离入口）+ `qualify`（基名@scope 拼接，IR / 重放 / 测试同一拼法）+ `DEFAULT_SCOPE`（不传 scope 时的默认，'session'）+ `IR_VERSION`（IR 版本号的单一 const）+ `LIFECYCLE_EVENTS`（事件名全集的运行时 const）
+- 九个枚举 const（types.ts 单一来源，对应类型由它们推导）：MODEL_PROTOCOLS / RECALL_MODES / PERMISSION_EFFECTS / PERMISSION_ORDERS / PERMISSION_MODES / ASK_DECISIONS / ASK_EVENTS / SCOPES / METRICS
 - 错误工具六件：NonRetryable / Cancelled / isNonRetryable / isCancelled / isAskTimeout / AskTimeoutError
+- `integerAtLeast`（utils/integer-at-least.ts）：整数边界校验，spawn / repeat / store 和 examples 的入参检查共用一份
 - 全部类型走 `export type *`（types.ts）
 
-ask 的回答入口挂在 `ask.answer` 上，不加顶层导出。新公共导出先进 types.ts（类型）再进 index.ts（值），
-并同步 scripts/expected-exports.ts——tests/index.test.ts 和 scripts/build.ts 自检都 import 这一份。
+ask 的回答入口挂在 `ask.answer` 上，不加顶层导出。新公共导出先进 types.ts（类型）再进 index.ts（值）即可——
+expected-exports 从 index.ts 源码解析，不用同步第三处；tests/index.test.ts 和 scripts/build.ts 自检都 import 这一份。
 
 ## 验证命令
 
@@ -101,6 +112,11 @@ node scripts/check-imports.ts   # 导入方向检查；动了 import、加了文
 node --import ./scripts/ts-resolve.mjs scripts/run-examples.ts   # examples 全量真跑（本地假模型）；动了 examples 或主体行为时跑
 ```
 
+测试隔离由代码担保：每个测试文件顶部 beforeEach 都在每个测试前跑
+resetTestIsolation（tests/helpers.ts）——装全新空后端、调 clearStates()（store.ts 导出）清空 states 注册表、清 bus 事件订阅（when.ts）、
+清 ask 待答表（ask.ts 的 clearPending）、清 memory 内容缓存（memory.ts 的 clearCaches），不再靠唯一 key 名。
+已创建的句柄还拿着旧状态——先清再建句柄（各测试的句柄都在测试体内建）。
+
 Node 26 本机直接跑 TS（type stripping）；消费方吃 dist，Node >= 20。
 测试为什么带 `--import ./scripts/ts-resolve.mjs`：src / tests 按 NodeNext 习惯写 `./x.js` 导入（实际文件是 x.ts），
 node 不会自动改写；这个加载器把指向不存在 .js 的导入改指同名 .ts。其余 TS 语法（as / satisfies / 参数属性等）
@@ -110,7 +126,7 @@ tests 直接 import src，不用先 build。scripts 下的 .ts 用显式 `.ts` �
 ## 依赖
 
 - 运行时：`chokidar`（文件源）、`croner`（cron 源）。spawn 的有界并发是手写 semaphore，不引 p-limit。
-- peer：`@kernel4632/agent-core`（下界 = dev 实测版本，两边保持一致）、`zod ^4`。
+- peer：`@kernel4632/agent-core`（caret 范围，和 devDependencies 的范围保持一致——不是锁下界，1.17+ 也放行）、`zod ^4`。
 - dev：`typescript`（当前 7.x，tsconfig 必须显式 `types:["node"]`）、`@types/node`。
 - 选依赖标准：当前维护、轻量、TypeScript 原生。
 

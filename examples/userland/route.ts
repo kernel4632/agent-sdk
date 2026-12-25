@@ -14,8 +14,11 @@ import type { Agent } from 'agent-sdk'
 import { tool } from './tool.js'
 
 export function routeTool(subagents: Record<string, () => Agent>, opts: { onEvent?: (event: unknown) => void } = {}) {
-    return tool('route', `委派任务给 subagent，可选：${Object.keys(subagents).join(', ')}`,
-        z.object({ agent: z.enum(Object.keys(subagents) as [string, ...string[]]), task: z.string() }),
+    const names = Object.keys(subagents)
+    // 空对象入口点名：z.enum([]) 在 zod v4 直接抛「至少一个值」，报错说的是 zod 枚举不是「你没给 subagents」。
+    if (names.length === 0) throw new Error('routeTool：至少给一个 subagent')
+    return tool('route', `委派任务给 subagent，可选：${names.join(', ')}`,
+        z.object({ agent: z.enum(names as [string, ...string[]]), task: z.string() }),
         async ({ agent: name, task }) => {
             const child = subagents[name]()                          // z.enum 保证 name ∈ subagents 的键，不用防 undefined
             const handle = spawn(() => child.run(task), {

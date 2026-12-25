@@ -4,15 +4,23 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_BASE_URL / SDK_API_KEY / SDK_MODEL 后直接跑。
 */
 
-import { agent, flow } from 'agent-sdk'
-
-import { model } from './model.js'
+import { agent, flow } from 'agent-sdk'                      // SDK 两个主体：建 agent、flow 编排
+import { model } from './model.js'                           // 共用模型配置（env 指模型服务）
 
 export const pipeline = flow('pipeline', async context => {
     const input = context.input as { text?: string }              // 边界收窄一次：input 结构由宿主定
-    const summarizer = agent('summarizer').model(model).system('Summarize the input in one sentence.').recall('none')
-    const translator = agent('translator').model(model).system('Translate the summary to Chinese.').recall('none')
-    const reviewer = agent('reviewer').model(model).system('Check the translation. Output final or point out issues.').recall('none')
+    // A：把输入摘要成一句话
+    const summarizer = agent('summarizer').model(model)
+        .system('Summarize the input in one sentence.')
+        .recall('none')
+    // B：把摘要翻译成中文
+    const translator = agent('translator').model(model)
+        .system('Translate the summary to Chinese.')
+        .recall('none')
+    // C：审校译文
+    const reviewer = agent('reviewer').model(model)
+        .system('Check the translation. Output final or point out issues.')
+        .recall('none')
     const summary = await summarizer.run(input.text)                       // A：摘要
     const translated = await translator.run(summary.text)                 // B：翻译摘要
     const reviewed = await reviewer.run(translated.text)                   // C：审校

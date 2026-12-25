@@ -14,7 +14,10 @@ export function startTeam(opts: { size: number; member: (seat: number) => Agent;
     const idle = store.queue('team-idle', { scope: 'task' })             // 谁闲下来了：队列是唯一通道
     let seat = 0
     const handles = spawn(opts.size, async child => {
-        const mine = seat++ % opts.size                                  // 先拿号再自增：member 和 idle 记录用同一个号
+        // 先拿号再自增：member 和 idle 记录用同一个号。seat 按序分配靠 limit=size 时 semaphore 同步占坑
+        // （和 smallville.ts 同一招）：每根同步跑到第一个 await 前，seat++ 已完成，下一根才进来。
+        // spawn 若改异步占坑，两根会拿同一 seat——这里要换成按 handles 下标分号。
+        const mine = seat++ % opts.size
         const agentId = `teammate-${mine}`
         const member = opts.member(mine)
         const answer = await member.run(opts.task)

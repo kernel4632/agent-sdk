@@ -12,6 +12,9 @@
 /** 一次脚本化回复：文字，或若干工具调用（text / calls 可以同时在）。 */
 export type ReplyStep = { text?: string; calls?: { name: string; input?: unknown; id?: string }[] }
 
+// 假模型的固定 token 数（单一来源）：本文件 sseBody 收尾 usage（OpenAI 形状）和 tests/helpers.ts 的 USAGE（v4 形状）都从它推导。
+export const FAKE_TOKENS = { input: 10, output: 5 }
+
 // 一步 → SSE 回复体：内容块（文字或 tool_calls）、收尾块（带 usage）、[DONE]。
 export function sseBody(step: ReplyStep): string {
     const envelope = { id: 'c1', object: 'chat.completion.chunk', created: 0, model: 'mock' }
@@ -30,7 +33,10 @@ export function sseBody(step: ReplyStep): string {
     out += `data: ${JSON.stringify({
         ...envelope,
         choices: [{ index: 0, delta: {}, finish_reason: step.calls?.length ? 'tool_calls' : 'stop' }],
-        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        usage: {
+            prompt_tokens: FAKE_TOKENS.input, completion_tokens: FAKE_TOKENS.output,
+            total_tokens: FAKE_TOKENS.input + FAKE_TOKENS.output,
+        },
     })}\n\n`
     return out + 'data: [DONE]\n\n'
 }

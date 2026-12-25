@@ -4,30 +4,33 @@
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { agent, Agent, when } from '../src/index.js'
 import type { Answer, PermissionsConfig, RunEvent } from '../src/index.js'
-import { script, systemOf, toolNames, modelOf, tempDir, echo, chunksOf, streamOf } from './helpers.js'
+import { resetTestIsolation, script, systemOf, toolNames, modelOf, tempDir, echo, chunksOf, streamOf } from './helpers.js'
+
+// 隔离担保：store 注册表 / bus 订阅 / ask 待答表都是模块级——每个测试前清一遍，测试互不串（句柄都在测试体内建）。
+beforeEach(resetTestIsolation)
 
 test('builder：六个方法全写 spec 字段，链式返回自身', () => {
     const a = agent('coder')
     const perms: PermissionsConfig = { order: 'tiered', rules: [{ action: 'Bash', resource: 'git push *', effect: 'deny' }] }
-    assert.equal(a.model({ model: 'm' }), a)
-    assert.equal(a.system('你是一名编码助手'), a)
-    assert.equal(a.use(echo), a)
-    assert.equal(a.recall('far'), a)
-    assert.equal(a.permissions(perms), a)
-    assert.equal(a.workingDir('/tmp'), a)
+    assert.equal(a.model({ model: 'm' }), a)                       // .model() 写 spec.model 并返回自身（可链式）
+    assert.equal(a.system('你是一名编码助手'), a)                    // .system() 写 spec.system
+    assert.equal(a.use(echo), a)                                   // .use() 写 spec.use
+    assert.equal(a.recall('far'), a)                               // .recall() 写 spec.recall
+    assert.equal(a.permissions(perms), a)                          // .permissions() 写 spec.permissions
+    assert.equal(a.workingDir('/tmp'), a)                          // .workingDir() 写 spec.workingDir
     a.spec.description = '通用编码'                                       // description 是 spec 字段不是 builder 方法（types.ts 契约）
-    assert.equal(a.name, 'coder')
+    assert.equal(a.name, 'coder')                                   // agent() 收的名字进 spec.name
     assert.equal(a.spec.use![0], echo)                        // spec 原样存着 .use() 收到的对象
-    assert.deepEqual(a.spec.model, { model: 'm' })
-    assert.equal(a.spec.system, '你是一名编码助手')
-    assert.equal(a.spec.recall, 'far')
-    assert.deepEqual(a.spec.permissions, perms)
-    assert.equal(a.spec.workingDir, '/tmp')
-    assert.equal(a.spec.description, '通用编码')
+    assert.deepEqual(a.spec.model, { model: 'm' })                   // spec.model 是 .model() 传的
+    assert.equal(a.spec.system, '你是一名编码助手')                    // spec.system 是 .system() 传的
+    assert.equal(a.spec.recall, 'far')                               // spec.recall 是 .recall() 传的
+    assert.deepEqual(a.spec.permissions, perms)                      // spec.permissions 是 .permissions() 传的
+    assert.equal(a.spec.workingDir, '/tmp')                          // spec.workingDir 是 .workingDir() 传的
+    assert.equal(a.spec.description, '通用编码')                     // spec 字段直接赋值也生效（description 没有 builder 方法）
 })
 
 test('.system() 对象形式：prompt + memory 四段原样进 spec', () => {

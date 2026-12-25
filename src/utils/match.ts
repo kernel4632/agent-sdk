@@ -1,10 +1,10 @@
 /*
  匹配器：通配符（* ?）和 regex 对文本做匹配；事件源先取 payload 的 subject 字段再匹配。
- when.ts（生命周期事件 matcher）、agent.ts（工具名 / 通配符资源匹配）和 permissions.ts（fileRegex 通配符转写）共用，数据一个来源。
+ when.ts（事件 matcher）、permissions.ts（资源匹配 / fileRegex 转写）、tools.ts（通配符串过滤）、memory.ts（rules 单层通配）共用，数据一个来源。
  调用示例：
    matchWildcard('*.env', 'secrets.env')             // true：* 匹配任意串
-   wildcardSource('*.env')                           // '.*\.env'：通配符 → regex 源（不锚定），matchWildcard 和 permissions 共用
-   matchWildcard('Bash(rm *)', 'Bash(rm -rf /')     // true：括号里的通配符照样生效
+   wildcardSource('*.env')                           // '[\s\S]*\.env'：通配符 → regex 源（不锚定），matchWildcard 和 permissions 共用
+   matchWildcard('Bash(rm *)', 'Bash(rm -rf /)')    // true：括号里的通配符照样生效
    matches('Bash', { tool: 'Bash' })                 // true：事件载荷的 subject 字段匹配通配符（字段顺序见 subjectOf）
    matches('*', { tool: 'Bash' })                    // true：'*' 匹配一切（有 subject 的载荷）
    matches('*', { unrelated: 1 })                    // false：载荷没有 subject 字段，谁都不中（'*' 也不例外）
@@ -16,14 +16,22 @@ export function escapeRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** 通配符 → regex 源（不锚定）：* → 任意串，? → 单字符，其余转义成字面量。matchWildcard 和 permissions 的 fileRegex 转写共用这一份。 */
+/** 通配符 → regex 源（不锚定）：* → 任意串，? → 单字符，其余转义成字面量。matchWildcard 和 permissions 的 fileRegex 转写共用这一份。
+ *  * / ? 用 [\s\S] 而不是 .：. 不匹配换行，多行资源（带 \n 的 Bash command、多行 reason 的 StopFailure）
+ *  会被 matcher:'permissions*' 这类通配符静默漏掉。[\s\S] 跨换行，和 permissions 的 denyUnless 否定 lookahead 同一选择。 */
 export function wildcardSource(pattern: string): string {
-    return [...pattern].map(ch => ch === '*' ? '.*' : ch === '?' ? '.' : escapeRegExp(ch)).join('')
+    return [...pattern].map(ch => ch === '*' ? '[\\s\\S]*' : ch === '?' ? '[\\s\\S]' : escapeRegExp(ch)).join('')
 }
 
-/** 通配符匹配：wildcardSource 转源后整串锚定。 */
+// 通配符 regex 编译缓存：tools.ts（每轮每工具 × 每个通配符串）和 memory.ts（rules 目录逐文件）每轮直接调
+// matchWildcard，不缓存就是每次现编译。键 = pattern，数量用户可控有界（和 permissions.ts 的 compiledRegexes 同理由）。
+const wildcardRegexes = new Map<string, RegExp>()
+
+/** 通配符匹配：wildcardSource 转源后整串锚定（编译结果按 pattern 缓存）。 */
 export function matchWildcard(pattern: string, text: string): boolean {
-    return new RegExp(`^${wildcardSource(pattern)}$`).test(text)
+    let regex = wildcardRegexes.get(pattern)
+    if (!regex) { regex = new RegExp(`^${wildcardSource(pattern)}$`); wildcardRegexes.set(pattern, regex) }
+    return regex.test(text)
 }
 
 /** subject 提取：tool → action → name → type → source → reason；payload 是字符串时它自己就是 subject。 */

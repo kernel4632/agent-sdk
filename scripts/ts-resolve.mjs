@@ -1,6 +1,8 @@
 /*
   让 Node 直接跑本项目的 .ts：只剩 resolve 钩子。
-  要求 Node >= 22.15（registerHooks 从这版起才有）；这是开发侧加载器，吃 dist 的消费方不受影响（Node >= 20）。
+  要求 Node >= 22.15（registerHooks 从这版起才有）；npm test 还要求 >= 22.18（type stripping 默认开启，
+  node --test 才认 *.test.ts——22.15–22.17 会发现零个测试文件、静默全过）。
+  这是开发侧加载器，吃 dist 的消费方不受影响（Node >= 20）。
   src / tests 按 NodeNext 习惯写 ./x.js 导入（实际文件是 x.ts），Node 不会自动改写，
   这里把指向不存在 .js 的导入改指同名 .ts。其余 TS 语法（as / satisfies / import type /
   显式 constructor 赋值的字段）本来就是 Node 自带剥离器（strip-only）认的，不用改写源码。

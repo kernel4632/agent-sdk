@@ -1,14 +1,14 @@
 {
-    "//": "构建配置：只编包入口和 src，产出 dist/（js + 类型声明）。npm run build 走这份。",
+    "//": "构建配置：只编 src，产出 dist/（js + 类型声明）。npm run build 走这份。rootDir 是 src：src/index.ts 就是包入口，dist/index.js 直对 package.json 的 main，没有根转手文件。",
     "extends": "./tsconfig.json",
     "compilerOptions": {
         "noEmit": false,
         "outDir": "dist",
-        "rootDir": ".",
+        "rootDir": "src",
         "rewriteRelativeImportExtensions": true,
         "declaration": true,
         "declarationMap": true,
         "sourceMap": true
     },
-    "include": ["index.ts", "src"]
+    "include": ["src"]
 }

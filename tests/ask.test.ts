@@ -1,25 +1,31 @@
 /*
  ask 测试：Elicitation 卡片发出、ask.answer 作答、zod 校验、timeout 用 default、
  没 default 以 AskTimeoutError 拒绝、未知 id、卡片推送失败直达调用方、event 选项换卡片事件、
- bus decision 直接拍板（不等真人）、PermissionRequest 卡片形状（按 id 与探针判别）。
+ bus decision 直接拍板（不等真人）、PermissionRequest 卡片形状（按 id 与探针判别）、
+ tool 进卡片载荷（matcher 订阅按工具名过滤卡片）。
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
 import { ask, when, AskTimeoutError, isAskTimeout } from '../src/index.js'
-import { waitFor } from './helpers.js'
+import { resetTestIsolation, waitFor } from './helpers.js'
+
+// 隔离担保：store 注册表 / bus 订阅 / ask 待答表都是模块级——每个测试前清一遍，测试互不串（句柄都在测试体内建）。
+beforeEach(resetTestIsolation)
 
 const Choice = z.object({ choice: z.enum(['once', 'always', 'reject']) })
 
-// ask 发出的卡片形状（ask.ts 契约）：id 供 ask.answer 找回这个问题；prompt / options / comment 按给没给
-type Card = { id: string; prompt: string; options?: string[]; comment?: boolean }
+// ask 发出的卡片形状（ask.ts 契约）：id 供 ask.answer 找回这个问题；tool 是 opts.tool 给的卡片载荷字段
+// （matcher 订阅按它过滤）；prompt / options / comment 按给没给
+type Card = { id: string; prompt: string; tool?: string; options?: string[]; comment?: boolean }
 
 test('ask：卡片经 Elicitation 发出，ask.answer 作答后 resolve（zod 校验通过）', async () => {
     const cards: Card[] = []
     const h = when<Card>('Elicitation', { run: card => { cards.push(card) } })
-    const waiting = ask('允许 Bash 运行？', Choice, { options: ['once', 'always', 'reject'], comment: true })   // options 和 Choice 的 enum 对齐（ask.ts 契约）
+    // options 和 Choice 的 enum 对齐（ask.ts 契约）
+    const waiting = ask('允许 Bash 运行？', Choice, { options: ['once', 'always', 'reject'], comment: true })
     await waitFor(() => cards.length === 1)
     assert.equal(cards[0].prompt, '允许 Bash 运行？')
     assert.deepEqual(cards[0].options, ['once', 'always', 'reject'])
@@ -114,4 +120,25 @@ test('ask：PermissionRequest 卡片形状带 id/prompt/options/comment（与探
     ask.answer(cards[0].id, { choice: 'always' })
     assert.deepEqual(await waiting, { choice: 'always' })
     h.cancel()
+})
+
+test('ask：tool 进卡片载荷——matcher 订阅按工具名过滤卡片，不再静默丢', async () => {
+    // 刺的现场：卡片载荷原本没有 subject 字段，matches() 恒 false——matcher 订阅收到 0 张卡片。
+    // 现在 opts.tool 进载荷，subject = tool，matcher 和探针走同一套匹配（ask.ts 契约）。
+    const cards: Card[] = []
+    const h = when<Card>('PermissionRequest', { matcher: 'Bash', run: card => { cards.push(card) } })
+    const all: Card[] = []
+    const hAll = when<Card>('PermissionRequest', { run: card => { all.push(card) } })   // 不带 matcher：全收，当发牌时序参照
+    const bashCard = ask('允许 Bash？', Choice, { event: 'PermissionRequest', tool: 'Bash', options: ['once', 'always'] })
+    const readCard = ask('允许 Read？', Choice, { event: 'PermissionRequest', tool: 'Read' })
+    await waitFor(() => all.length === 2)                   // 两张卡片都已发出（两次 emit 并发，all 的顺序不定，按 tool 找）
+    assert.equal(cards.length, 1)                           // matcher 'Bash'：Bash 卡片进，Read 卡片被 subject 滤掉
+    assert.equal(cards[0].tool, 'Bash')
+    ask.answer(cards[0].id, { choice: 'once' })
+    assert.deepEqual(await bashCard, { choice: 'once' })
+    const read = all.find(c => c.tool === 'Read')!
+    ask.answer(read.id, { choice: 'reject' })
+    assert.deepEqual(await readCard, { choice: 'reject' })
+    h.cancel()
+    hAll.cancel()
 })

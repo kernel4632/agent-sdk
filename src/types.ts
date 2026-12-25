@@ -3,30 +3,35 @@
  说实话：types.ts 不是物理定义地——主体自己的类型就定义在主体文件里（IR 在 blueprint.ts、SpawnOpts 在 spawn.ts、
  StoreBackend 在 store.ts、StoreLike / WhenHandle / FilePayload 在 when.ts、FlowContext 在 flow.ts、
  Recorder 在 utils/recording.ts），
- types.ts 把它们转出口（export type ... from），加上自己定义的公共契约（AgentSpec / Agent / Answer / 四种 store / 权限 / 事件名）。
+ types.ts 把它们转出口（export type ... from），加上自己定义的公共契约（AgentSpec / AgentContract / 四种 store / 权限 / 事件名）；
+ Answer / RunEvent / AnswerUsage 是 agent-core 类型的别名（= CoreAnswer 等，core 加字段自动跟上）。
  效果是调用方和主体文件都只认一个进口：`import type ... from './types.js'`（调用方从 'agent-sdk'）。
  新增共享类型：先定在用它最多的主体文件里，再在 types.ts 转出口；纯公共契约（谁都不专属的）直接定义在 types.ts。
 
  调用示例：
-   import type { AgentSpec, Agent, Answer, Handle, PermissionRule, GraphStore } from 'agent-sdk'
+   import type { AgentSpec, AgentContract, Answer, Handle, PermissionRule, GraphStore } from 'agent-sdk'
 
  里面有什么：
-   agent 一侧   AgentSpec / Agent / ModelConfig / SystemSpec / ToolDefinition / RecallMode / Answer
+   agent 一侧   AgentSpec / AgentContract / ModelConfig / SystemSpec / ToolDefinition / RecallMode / Answer
+                （AgentContract 是 builder 链 + 实例的公共契约；调用方看到的类型名 Agent 是 agent.ts 的类——
+                index.ts 显式导出类，压过这里的星型转出口，所以接口不叫 Agent，避免同名两来源）
    permissions  PermissionRule / PermissionsConfig / PermissionDecision（引擎配置和 emit 的返回）
    事件         LifecycleEvent（生命周期事件全集，LIFECYCLE_EVENTS const 是源头，类型由它推导）/ AskEvent（ask 卡片事件集）/
                 WhenOpts / WhenSource / FilePayload（文件源 payload）
-   store 一侧   JsonStore / JsonStoreWithDefault / QueueStore / LogStore / GraphStore / GraphChange / SchemaDecl / StoreFactory /
+   store 一侧   JsonStore / JsonStoreWithDefault / QueueStore / LogStore / GraphStore / GraphChange / SchemaDecl / StoreApi /
                 StoreBackend（持久化后端插件接口）/ StoreLike（when 订阅用的 store 句柄公共部分）
    接线         Handle（spawn / when 共有的句柄）；各主体自己定义的选项类型从主体文件转出口
                （FlowContext / SpawnOpts / RepeatOpts / AskOpts ...）
-   蓝图         Blueprint / BlueprintIR / IRNode / IREdge / AgentSpecIR / NodeInput（IR 定义在 blueprint.ts，这里转出口）
+   蓝图         Blueprint / BlueprintIR / IRNode / IREdge / AgentSpecIR（IR 定义在 blueprint.ts，这里转出口）/ NodeInput（由 IRNode 推导、定义在下方）
    记录         Recorder（utils/recording.ts 的注册表接口：flow.ts 装实现，组合子从这里拿 recordNode，flow ↔ store 的环靠它消）
 */
 
-import type { Event as CoreEvent } from '@kernel4632/agent-core'
+// core 的事件 / 回答 / 用量形状：RunEvent / Answer / AnswerUsage 就是它们
+import type { Event as CoreEvent, Answer as CoreAnswer, Usage as CoreUsage } from '@kernel4632/agent-core'
+// zod 类型：工具参数（ToolDefinition）和 store schema（SchemaDecl）用它声明
 import type { z } from 'zod'
-import type { StoreLike } from './when.js'
-import type { IRNode, IREdge } from './blueprint.js'
+import type { StoreLike } from './when.js'                         // when.ts 定义的 store 句柄公共部分（下面转出口）
+import type { IRNode, IREdge } from './blueprint.js'               // IR 节点 / 边（blueprint.ts 定义）：NodeInput 由它推导（下面转出口）
 
 // 各主体已经落地的类型从主体文件转出口，types.ts 保持唯一进口处，定义不搬家。
 export type { StoreLike, WhenHandle, FilePayload } from './when.js'
@@ -41,21 +46,30 @@ export type {
     SerializedUse, SerializedTool, SerializedAgentSpec, GraphNode, GraphEdge,
 } from './blueprint.js'
 
-/** recordNode 的入参形状：IR 节点去掉 id（id 由记录器分配）。
- *  IRNode 是联合：infer 绑定后内层条件类型按成员分发（distributive Omit）——
- *  直接对联合套普通 Omit 会把各成员的特有字段磨平，只剩公共部分。 */
-export type NodeInput = IRNode extends infer N ? (N extends unknown ? Omit<N, 'id'> : never) : never
+/** 分发式 Omit：T extends unknown 分发，对联合逐成员套 Omit——
+ *  直接对联合套普通 Omit 会把各成员的特有字段磨平，只剩公共部分。
+ *  NodeInput（去 id）和 store.ts 的 OpCall（去 kind / store）共用这一份。 */
+export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
+/** recordNode 的入参形状：IR 节点去掉 id（id 由记录器分配）；IRNode 是联合，Omit 走 DistributiveOmit。 */
+export type NodeInput = DistributiveOmit<IRNode, 'id'>
 
 // ================= agent =================
 
-/** agent(name)  builder 链和实例是同一个东西：六个方法全写 spec 字段，写完直接 .run()。 */
-export interface Agent {
+/** agent(name) 的返回值契约：builder 链和实例是同一个东西，六个方法全写 spec 字段，写完直接 .run()。
+ *  实现是包导出的 Agent 类（调用方 import 到的 Agent 类型就是它）；这里叫 AgentContract 不叫 Agent，
+ *  因为显式导出的类会遮蔽星型转出口的同名类型——名字只有一个来源。 */
+export interface AgentContract {
     readonly name: string
     readonly spec: AgentSpec
-    /** 对话历史。core 是会话消息的唯一写入者；SDK recall 只追加 / 替换 compact 标记（agent.ts 的 #applyRecall）；swap() 换 spec 保留它。 */
-    readonly history: readonly unknown[]
+    /** 对话历史：core 是会话消息的唯一写入者，原地追加同一数组（运行时一直在长，类型诚实给 unknown[]）；
+     *  SDK recall 只追加 / 替换 compact 标记；swap() 换 spec 保留它。 */
+    readonly history: unknown[]
 
-    /** 跑一轮全循环（think→tool→observe，直到模型停调工具或 stop()）。input 原样给模型，结构由 userland 定。 */
+    /** 跑一轮全循环（think→tool→observe，直到模型停调工具或 stop()）。字符串 / 内容块数组直传，
+     *  其余序列化成 JSON 文本；结构由 userland 定。
+     *  实现用 rest 元组（...args）而不是两个可选参：靠 args.length 区分「没传参」和「显式传 undefined」
+     *  （蓝图记录据此决定落不落 input）。 */
     run(input?: unknown, opts?: RunOptions): Promise<Answer>
     /** mid-conversation 换 spec，保留 history（Roo 切 mode / opencode Tab 切 agent 用）。 */
     swap(newSpec: AgentSpec): void
@@ -69,17 +83,17 @@ export interface Agent {
 
     // --- builder：写 spec 字段，返回自身继续链 ---
     /** 模型配置，透传 agent-core Config（model / baseURL / apiKey / protocol / loop / compact / retry ...）。 */
-    model(config: ModelConfig): Agent
+    model(config: ModelConfig): AgentContract
     /** system prompt。对象形式带 memory 四段（project / user / rules / auto）。 */
-    system(prompt: string | SystemSpec): Agent
+    system(prompt: string | SystemSpec): AgentContract
     /** 加工具：普通对象（zod parameters）或工具组（'read' / ['edit', {fileRegex}] / 'command' / 'mcp'）。 */
-    use(...tools: UseInput[]): Agent
+    use(...tools: UseInput[]): AgentContract
     /** agent-core 内部历史召回范围。 */
-    recall(mode: RecallMode): Agent
-    /** permissions 引擎配置（order / rules / defaultMode）。 */
-    permissions(config: PermissionsConfig): Agent
+    recall(mode: RecallMode): AgentContract
+    /** permissions 引擎配置（order / rules / defaultMode / askTimeout / askDefault）。 */
+    permissions(config: PermissionsConfig): AgentContract
     /** session 启动 cwd，Read/Edit 规则的 anchor。 */
-    workingDir(path: string): Agent
+    workingDir(path: string): AgentContract
 
     /**
      * permissions 引擎入口：这次工具调用怎么办。
@@ -90,7 +104,7 @@ export interface Agent {
     evaluate(action: string, resources?: string[]): PermissionEffect
 }
 
-/** Agent.from(spec, opts) 的选项：从 JSON spec 重建 per-session 实例。agent.ts 的类提供这个静态方法。 */
+/** Agent.from(spec, opts) 的选项：从 JSON spec 重建 per-session 实例。包导出的 Agent 类提供这个静态方法。 */
 export interface AgentFromOptions {
     history?: unknown[]     // 重建时带上的历史（resume / fork）
     id?: string             // 实例 id，宿主区分会话用
@@ -143,19 +157,20 @@ export interface SystemSpec {
 export const RECALL_MODES = ['none', 'far', 'near'] as const
 
 /** .recall() 的范围：agent-core 内部历史。none = 每轮无状态（追加 compact 标记把旧历史折进去，不删消息）；
- *  far = 全量（core 默认，SDK 不动）；near = 只发最近约 NEAR_MESSAGES 条原文（条数在 agent.ts 的 NEAR_MESSAGES；
- *  切点取窗口内第一条 user 消息，一轮不被劈两半）。 */
+ *  far = 全量（core 默认，SDK 不动）；near = 只发最近约 NEAR_MESSAGES 条原文
+ *  （切点取窗口内第一条 user 消息，一轮不被劈两半）。 */
 export type RecallMode = (typeof RECALL_MODES)[number]
 
 /** 工具定义：普通对象，不包装。parameters 是 zod schema 或现成 JSON Schema（普通对象），
- *  run 的参数类型从 zod schema 自动推导。run 用方法语法：参数检查双变，
- *  args 收窄了的工具对象（satisfies ToolDefinition<typeof parameters>）能直接进 .use()——属性语法会被逆变拒收。 */
+ *  run 的参数类型从 parameters 推导。run 用方法语法：工具对象用 satisfies 声明时，
+ *  属性语法的 run 会被逆变拒收；方法语法是双变的，args 收窄了的工具对象
+ *  （satisfies ToolDefinition<typeof parameters>）能直接进 .use()。 */
 export interface ToolDefinition<P extends z.ZodType = z.ZodType> {
     name: string
     description?: string
     parameters: P | Record<string, unknown>
-    // context 可选：ToolRunContext 字段全 optional，userland 工具（examples/userland/tool.ts 包装）本来就不要 context；
-    // agent-core 调用时仍传真实 context（agent.ts 的 toCoreTool），要 signal / toolCallId 的工具照拿。
+    // context 可选：ToolRunContext 字段全 optional，userland 自己包装的工具本来就不要 context；
+    // agent-core 调用时仍传真实 context（tools.ts 的 toCoreTool），要 signal / toolCallId 的工具照拿。
     run(args: z.infer<P>, context?: ToolRunContext): unknown
     timeout?: number        // 毫秒；超时由 agent-core 工具执行层掐断
 }
@@ -187,22 +202,12 @@ export interface RunOptions {
  *  type 区分种类，已知成员的字段有类型（text-delta 的 text 是 string），拼错字段编译期就被拦。 */
 export type RunEvent = CoreEvent
 
-/** .run() 的返回 = agent-core Answer：模型停调工具（no-tool）或工具要求停（tool-stop）时给出。 */
-export interface Answer {
-    reason: 'no-tool' | 'tool-stop'
-    text: string
-    steps: number
-    usage: AnswerUsage
-}
+/** .run() 的返回 = agent-core Answer：模型停调工具（no-tool）或工具要求停（tool-stop）时给出。
+ *  形状单一来源是 core（reason 是 core 的 Reason）：core 加字段镜像自动跟上，不再手抄逐字段。 */
+export type Answer = CoreAnswer
 
-/** token 用量。预算闸在 userland：包一层 run() 看它，超了手动 stop()。 */
-export interface AnswerUsage {
-    inputTokens: number
-    outputTokens: number
-    totalTokens: number
-    cacheReadTokens: number
-    cacheWriteTokens: number
-}
+/** token 用量 = agent-core Usage。预算闸在 userland：包一层 run() 看它，超了手动 stop()。 */
+export type AnswerUsage = CoreUsage
 
 // ================= permissions =================
 
@@ -232,7 +237,7 @@ export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dont
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
 /** 超时没人答的兜底回答枚举（运行时单一来源）：AskDecision 类型由它推导；
- *  agent.ts 的问人卡片 schema 和 blueprint IR 的 z.enum 也用它。 */
+ *  包内的问人卡片 schema 和 blueprint IR 的 z.enum 也用它。 */
 export const ASK_DECISIONS = ['once', 'always', 'reject'] as const
 
 /** permissions 问人超时没人答时的三种回答：once = 放行这一次（下次再问）/ always = 放行并记住 / reject = 拒绝。 */
@@ -243,15 +248,15 @@ export interface PermissionsConfig {
     order?: PermissionOrder
     rules?: PermissionRule[]
     defaultMode?: PermissionMode
-    /** ask 规则问人时的超时（毫秒）。默认 60_000：无人值守的运行不永久挂死。 */
+    /** ask 规则问人时的超时（毫秒）。没给时用 SDK 默认值：无人值守的运行不永久挂死。 */
     askTimeout?: number
-    /** 超时没人答时的兜底回答。默认 { decision: 'reject' }：没人看着 = 不开（拒绝并触发 PermissionDenied）。
-     *  想无人值守继续跑就配 'once'（放行这一次，下次再问）或 'always'（放行并记住，同工具同资源不再问）。 */
+    /** 超时没人答时的兜底回答。没给时用 SDK 默认值。
+     *  想无人值守继续跑就配 'once'（放行这一次，下次再问）或 'always'（放行并记住，同工具同资源不再问）；reject 则拒绝并触发 PermissionDenied。 */
     askDefault?: { decision: AskDecision; reason?: string }
 }
 
 /** 订阅 / emit 的裁决返回。decision 是裁决定死字段：allow / deny / ask 是通用裁决，blocked 是宿主拦截，
- *  once / always / reject 是 permissions 问人的回答（agent.ts 的 #approve 直接比，不用放宽成 string）。
+ *  once / always / reject 是 permissions 问人的回答。
  *  effect 只留 PreToolUse 拦截：when('PreToolUse') 订阅的 run 回 effect: 'deny' 拦下这次工具调用。
  *  其余字段按需：updatedInput 重写工具输入（PreToolUse），additionalContext 注入给模型的上下文，modified 改写事件载荷。 */
 export interface PermissionDecision {
@@ -281,7 +286,7 @@ export const LIFECYCLE_EVENTS = [
 /** 生命周期事件名类型：由 LIFECYCLE_EVENTS 推导。when(name) 直接拿它们当 source，agent.emit(name) 触发。 */
 export type LifecycleEvent = (typeof LIFECYCLE_EVENTS)[number]
 
-/** ask 卡片走的生命周期事件集（单一来源）：AskEvent 类型由它推导；ask.ts 的 opts.event 和 blueprint.ts 的 IR schema 都消费它。 */
+/** ask 卡片走的生命周期事件集（单一来源）：AskEvent 类型由它推导；ask() 的 opts.event 和 blueprint IR 的 schema 都消费它。 */
 export const ASK_EVENTS = ['PermissionRequest', 'Elicitation'] as const
 export type AskEvent = (typeof ASK_EVENTS)[number]
 
@@ -314,13 +319,15 @@ export interface JsonStore<T = unknown> extends StoreHandle {
     snapshot(): T | undefined        // 原始值，不套 default
 }
 
-/** 给了 default 的 json store：load() 运行时必有值，类型诚实是 T——调用方不用 ?? 兜底也不用断言。 */
+/** 给了 default 的 json store：load() 运行时必有值，类型诚实是 T——调用方不用 ?? 兜底也不用断言。
+ *  例外：save(undefined) 也算写过，load() 返回 undefined（store.ts hasValue 契约）。 */
 export interface JsonStoreWithDefault<T> extends JsonStore<T> {
     load(): T
 }
 
+/** store.json(name, opts) 的选项。 */
 export interface JsonOptions<T = unknown> {
-    scope?: Scope          // 不传默认 'session'（store.ts 的 DEFAULT_SCOPE）
+    scope?: Scope          // 不传默认 'session'（和包导出的 DEFAULT_SCOPE 同值）
     schema?: z.ZodType<T>   // save 时校验
     default?: T             // 没写过时的初值；给了它 store.json 返回 JsonStoreWithDefault
 }
@@ -329,9 +336,10 @@ export interface JsonOptions<T = unknown> {
 export interface QueueStore<T = unknown> extends StoreHandle {
     push(value: T): void
     pushAll(values: T[]): void
-    /** 原子取走一个，空队列挂起等 push（来了当场递条目），永不给 undefined——
+    /** 原子取走一个：空队列挂起等 push（来了当场递条目），空队列永不给 undefined——
+     *  自己 push 了 undefined，取到的就是它。
      *  裸 repeat 的消息循环靠它挂住；并发 take 原子，各拿不同的条目。
-     *  收工靠 END 哨兵（userland 约定：派活的人收工每 worker 推一条 'END'，见 examples/artex.ts 的 endShift）。 */
+     *  收工靠 END 哨兵（userland 约定：派活方收工时每 worker 推一条 'END'，worker take 到 'END' 就知道该收工）。 */
     take(): Promise<T>
     /** 非阻塞取走一个：空队列立即给 undefined，不挂起。想探测着干（有活就干、没活走人）用它。 */
     tryTake(): T | undefined
@@ -342,6 +350,7 @@ export interface QueueStore<T = unknown> extends StoreHandle {
     snapshot(): T[]
 }
 
+/** store.queue(name, opts) 的选项。 */
 export interface QueueOptions<T = unknown> {
     scope?: Scope
     schema?: z.ZodType<T>   // push 时校验
@@ -382,10 +391,13 @@ export interface Embedder {
     embed(text: string): Promise<number[]>
 }
 
-/** 向量相似度度量：log search 的 relevance 用它（store.ts 的 similarity：cosine 负值截 0 / dot 无界 / euclidean 压成 1/(1+距离)）。
+/** 相似度度量枚举（运行时单一来源）：Metric 类型由它推导；log() 工厂入口拿它校验 metric（拼错点名，不静默当 cosine）。 */
+export const METRICS = ['cosine', 'dot', 'euclidean'] as const
+
+/** 向量相似度度量：log search 的 relevance 用它（cosine 负值截 0 / dot 无界 / euclidean 压成 1/(1+距离)）。
  *  不进 IR：embedder 本身是闭包进不了 JSON，重放的 log store 没有 embedder，search 恒退化为关键词打分，
  *  metric 在重放里不参与打分——记进 IR 是死数据，所以只在活进程生效。 */
-export type Metric = 'cosine' | 'dot' | 'euclidean'
+export type Metric = (typeof METRICS)[number]
 
 /** store.log(name, opts)：append + 检索。过程流、记忆流。append-only（update 只打补丁不删记录）。 */
 export interface LogStore<T = unknown> extends StoreHandle {
@@ -398,16 +410,18 @@ export interface LogStore<T = unknown> extends StoreHandle {
     snapshot(): LogEntry<T>[]
     search(query: string, options?: SearchOptions<T>): ScoredEntry<T>[]
     sample(n: number, options?: SampleOptions<T>): LogEntry<T>[]
-    update(id: string, patch: Record<string, unknown>): void   // 补丁浅合并进 value（合并后重过 schema）；非对象值被补丁对象整体替换，空补丁不动 value
+    // 补丁浅合并进 value（合并后重过 schema）；非对象值被补丁对象整体替换，空补丁不动 value
+    update(id: string, patch: Record<string, unknown>): void
     read(id: string): LogEntry<T> | undefined
 }
 
+/** store.log(name, opts) 的选项。 */
 export interface LogOptions<T = unknown> {
     scope?: Scope
     schema?: z.ZodType<T>   // append 时校验
     embedder?: Embedder
     metric?: Metric
-    /** embedder 抛错时的失败出口：宿主接走（自己的日志 / 降级通知）。没给时 store.ts 落 console.warn 兜底。 */
+    /** embedder 抛错时的失败出口：宿主接走（自己的日志 / 降级通知）。没给时 SDK 落 console.warn 兜底。 */
     onEmbedError?: (error: unknown) => void
 }
 
@@ -427,10 +441,11 @@ export interface GraphSnapshot {
     edges: GraphEdgeRecord[]
 }
 
-/** graph 变更通知载荷（StoreHandle.onChange / when 的 store 源 payload）：四个数组的固定形状，每次只填相关的那个。 */
+/** graph 变更通知载荷（StoreHandle.onChange / when 的 store 源 payload）：四个数组的固定形状，每次只填相关的那个。
+ *  addedNodes = addNode 新增；updatedNodes = updateNode 更新（已有节点，订阅方别当新增重新处理）。 */
 export interface GraphChange {
     addedNodes?: GraphValue[]
-    removedNodes?: GraphValue[]
+    updatedNodes?: GraphValue[]
     addedEdges?: GraphEdgeRecord[]
     removedEdges?: GraphEdgeRecord[]
 }
@@ -443,10 +458,15 @@ export interface GraphEdgeDef {
 
 /** store.graph(name, opts)：类型化节点 + 类型化边 + 遍历。业务图一等公民：资产树、攻击链、依赖、血统。 */
 export interface GraphStore extends StoreHandle {
+    /** 加一个节点：value 过 nodes[type] 的 schema 校验 + 变换；id 全局唯一跨类型（同 id 换类型再 add 抛）。 */
     addNode(type: string, value: GraphValue): GraphValue
+    /** 按类型 + id 读节点值；类型不符或不存在给 undefined。 */
     readNode(type: string, id: string): GraphValue | undefined
+    /** patch 浅合并进现值后重过 schema；不改 id（换 id 走删除重加）。 */
     updateNode(type: string, id: string, patch: Record<string, unknown>): GraphValue
+    /** 加一条边，返回边记录。to 可以是另一张图的节点 id（id 是字符串，不校验同库）。 */
     addEdge(edgeType: string, fromId: string, toId: string): GraphEdgeRecord
+    /** 删掉全部类型 + 两端全等的边（addEdge 不去重，重复边一次全清）；没有这条边安静返回，不抛。 */
     removeEdge(edgeType: string, fromId: string, toId: string): void
     /** 出边指向的全部节点（所有边类型）。 */
     children(id: string): GraphValue[]
@@ -470,19 +490,25 @@ export interface GraphStore extends StoreHandle {
 export interface StoreHandle {
     readonly name: string
     readonly scope: Scope
+    /** 建这个句柄的 flow 记出的 IR store 节点声明（含 type / schema / default / nodes / edges）。
+     *  when() 跨 flow 补记靠它：订阅所在的记录会话还没有这个 store 节点时，when() 用声明在该会话补记一个，
+     * flow 的 IR 自足、deserialize / 重放不报源不存在。
+     *  手写句柄不提供：when() 只记 { store: name }，没建这个 store 的 flow 的 IR 会缺对应节点（deserialize 点名）。 */
+    decl?: Extract<NodeInput, { kind: 'store' }>
     /** 订阅变更，返回 off。payload 是 store 自己的变更记录，四种形状：
      *  json → 当前值（save 时）；queue → 当前 items 数组（push 时，当场全部条目的拷贝）；
      *  log → 这次新 append 的 entries（update 时给 [被更新的条目]）；
-     *  graph → GraphChange（四数组变更记录，每次只填相关的那个）。 */
+     *  graph → GraphChange（四数组变更记录，每次只填相关的那个）。
+     *  payload 元素与 store 内部是活共享引用——改它就改了 store；要隔离自己 structuredClone。 */
     onChange(cb: (payload: unknown) => void): () => void
     /** 当前值快照：when initial 跑第一轮用它（json 另有 load()，优先于它）。
      *  四工厂都满足；手写句柄进 when() 也要提供这个。 */
     snapshot(): unknown
 }
 
-/** store 工厂：store.json / store.queue / store.log / store.graph 四个入口。
+/** store 四工厂表：公共 store 对象的形状——store.json / store.queue / store.log / store.graph 四个入口。
  *  json 两种形状：给了 default 是 JsonStoreWithDefault，没给是 JsonStore。 */
-export interface StoreFactory {
+export interface StoreApi {
     json<T = unknown>(name: string, options: JsonOptions<T> & { default: T }): JsonStoreWithDefault<T>
     json<T = unknown>(name: string, options?: JsonOptions<T>): JsonStore<T>
     queue<T = unknown>(name: string, options?: QueueOptions<T>): QueueStore<T>
@@ -490,28 +516,31 @@ export interface StoreFactory {
     graph(name: string, options: GraphOptions): GraphStore
 }
 
-/** schema 声明联合（诚实）：zod 实例（store.ts 的 irSchemaOf 转 JSON Schema 进 IR）
- *  或重放 passthrough（普通对象 { parse }，store 只用 parse——blueprint 重放的 graph 节点声明就是这个形状）。 */
+/** schema 声明联合（诚实）：zod 实例，或重放 passthrough（普通对象 { parse }，store 只用 parse——blueprint 重放的 graph 节点声明就是这个形状）。 */
 export type SchemaDecl = z.ZodType | { parse: (value: unknown) => unknown }
 
+/** store.graph(name, opts) 的选项。 */
 export interface GraphOptions {
     scope?: Scope
     nodes: Record<string, SchemaDecl>                         // 节点类型名 → schema（zod 或 passthrough { parse }）
     edges?: Record<string, GraphEdgeDef>                      // 边类型名 → { from, to } 节点类型名
 }
 
-/** when() 的源（运行时形状）：store 句柄（变更触发）或字符串（事件名 / 文件路径 / cron，识别规则见 when.ts）。
+/** when() 的源（运行时形状）：store 句柄（变更触发）或字符串（事件名 / 文件路径 / cron）。
+ *  字符串识别规则单一来源在 when.ts 的 identifySource（事件名 / 文件路径 / cron 依次判，
+ *  含单字母盘符开头的路径形，如 C:notes.md），这里不复述。
  *  和 WhenNodeSource 分工：这个管调用（when(source)），WhenNodeSource 管蓝图 IR 里记的 when.source
  *  （序列化形：字符串原样，store 记成 { store: 名字或节点 id }，重放时解析回句柄）。 */
 export type WhenSource = StoreLike | string
 
 /** when() 的订阅选项。payload 由源决定：store → 变更记录，文件 → { path, event, content }，cron → 时间戳，事件 → 事件载荷。
- *  泛型 T 给 run 回调标 payload 类型，不写默认 unknown（要收窄写 when<载荷类型>(...)）。when.ts 的 when() 用的就是这份。 */
+ *  泛型 T 给 run 回调标 payload 类型，不写默认 unknown（要收窄写 when<载荷类型>(...)）。 */
 export interface WhenOpts<T = unknown> {
     matcher?: string | RegExp        // 仅事件源：按 subject 字段（tool/action/name/type/source/reason）过滤。
                                      // 字符串（通配符）进 IR；RegExp 只在 flow 外能用——flow 内记录时抛（进不了 JSON）
-    agent?: Agent                    // 记进 IR 的 when.agent，重放靠 agent.run(payload) 再驱动；事件源还按它过滤这个 instance 的 emit
-    debounce?: number                // 触发防抖毫秒（trailing）；事件源不用（emit 要立即等 decision）
-    initial?: boolean                // store：立刻用当前值跑一轮（四种句柄都有 snapshot()，json 另有 load()）；文件：读当前内容跑一轮；其余忽略
-    run: (payload: T) => unknown
+    agent?: AgentContract               // 记进 IR 的 when.agent，重放靠 agent.run(payload) 再驱动；事件源还按它过滤这个 instance 的 emit
+    debounce?: number                // 触发防抖毫秒（trailing）；事件源不吃（emit 要立即等 decision，给了 when() 入口抛）
+    initial?: boolean                // store：立刻用当前值跑一轮（四种句柄都有 snapshot()，json 另有 load()）；
+                                     // 文件：读当前内容跑一轮；cron / 事件源 initial: true 入口抛（false 等于没传）
+    run: (payload: T) => unknown // 源变更时跑一次；事件源把它的返回值聚合进 decision（bus.emit），其余源丢弃返回值
 }

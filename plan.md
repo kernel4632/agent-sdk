@@ -23,7 +23,7 @@
 |---|---|---|
 | `agent` | 数据优先的单元：spec 是可序列化对象，模型能生成，能进 store 能出 store | 智能体单元 |
 | `flow` | TS 闭包编排：body 是 async，原生控制流 | 流程 |
-| `store` | 多 scope 黑板：json / queue / log / graph 四种 | 存储 |
+| `store` | 多 scope 黑板：json / queue / log / graph 四种 | 黑板：json / queue / log / graph 四种共享状态 |
 | `when` | 响应变化：store / 文件 / cron / 事件 | 当…时 |
 | `spawn` | 独立根：句柄 + 取消 | 派生 |
 | `repeat` | 循环 + 重试 | 重复 |
@@ -33,6 +33,8 @@
 ```ts
 import { agent, flow, store, when, spawn, repeat, ask, blueprint } from 'agent-sdk'
 ```
+
+`store` 是全项目唯一和 HOP 第 9 条避开列表打架的名字，保留不改：它是 agent 编排生态里「共享黑板 / 记忆」的标准词（LangGraph 的 store 同叫），这里它就是记忆主体本身（四层模型的「记忆」层）——同类库标准说法，直接用。
 
 ## API
 
@@ -77,9 +79,11 @@ mode 隐式：`spawn(fn)` 出来 = subagent，`agent.run()` 直接 = primary。�
 ### flow：TS 闭包编排
 
 ```ts
-flow(name, body) → Blueprint
+flow(name, body, ext?) → Blueprint
 // body: context => Promise<value> | value
-// context: { input }
+// context: { input, warm(agent), ext }
+//   warm(agent): 把实例标成 warm，本次记录里它后续的 run 记成 warm run，重放跳过（when 订阅接管驱动）；可链式 context.warm(agent).run(...)
+//   ext: 宿主自挂字段（session、services 这类），flow() 第三参传入，body 经 context.ext 拿到
 ```
 
 记录模式：body 跑一遍，每个组合子调用（store / spawn / repeat / when / ask / agent.run）记成节点。
@@ -104,7 +108,7 @@ store.json(name, { scope, schema?, default? })
 store.queue(name, { scope, schema })
   .push(v) / .pushAll(vs) / .take() / .tryTake() / .peek() / .empty() / .size() / .snapshot()   // 原子；take 空队列挂起等 push（永不返回 undefined），tryTake 非阻塞探测（空给 undefined），收工靠 END 哨兵
 
-store.log(name, { scope, schema, embedder?, metric? })
+store.log(name, { scope, schema, embedder?, metric?, onEmbedError? })   // onEmbedError = embedder 抛错时的失败出口（没给 store.ts 落 console.warn 兜底）
   .append(v | v[]) / .snapshot()
   .search(query, { recency?, importance?, relevance?, topK?, orderBy?, exclude? })
   //   带 embedder：embedding 相似度检索；不带：关键词 + 打分
@@ -141,26 +145,21 @@ when（订阅） → emit（触发） + ask（等人，糖） + onEvent（流式
 **when——唯一订阅 API**：
 
 ```ts
-when(source, { matcher?, agent?, debounce?, initial?, run }) → Handle
+when(source, { matcher?, agent?, debounce?, initial?, run }) → WhenHandle
 // source: store | 文件路径 | cron 字符串 | 事件名
+// WhenHandle = Handle（promise + cancel + events）+ ready：文件源等 chokidar 布防完成才 resolve，其余源订阅后立即 resolve
 ```
 
 30+ 生命周期事件就是事件名当 source：
 
 ```ts
 when('PreToolUse', { agent: cc, matcher: 'Bash', run: async (e) => { ... } })
-when(world, { debounce: 2000, initial: true, run: snap => planner.run(snap) })   // store 变更
+when(world, { debounce: 2000, initial: true, agent: planner, run: snap => planner.run(snap) })   // store 变更
 when('/path/AGENTS.md', { run: reload })       // 文件
 when('0 8,20 * * *', { run: reflect })         // cron
 ```
 
-事件名全集（35 个；运行时镜像 = types.ts 的 LIFECYCLE_EVENTS，类型由它推导）：
-  SessionStart / Setup / UserPromptSubmit / UserPromptExpansion / PreSkillShellCommand
-  PreToolUse / PermissionRequest / PermissionDenied / PostToolUse / PostToolUseFailure / PostToolBatch
-  Notification / MessageDisplay / SubagentStart / SubagentStop / TaskCreated / TaskCompleted
-  Stop / StopFailure / Interrupt / TeammateIdle / InstructionsLoaded / ConfigChange / CwdChanged
-  DirectoryAdded / FileChanged / WorktreeCreate / WorktreeRemove / PreCompact / PostCompact
-  PreModelSwitch / PostModelSwitch / Elicitation / ElicitationResult / SessionEnd
+事件全集单一来源：types.ts 的 LIFECYCLE_EVENTS（35 个，类型由它推导；加事件只改那里，此处不列快照）。
 
 **emit——instance 方法，触发事件**：
 
@@ -172,7 +171,8 @@ await cc.emit('UserPromptSubmit', { prompt }) → decision
 **ask——等人糖**：
 
 ```ts
-ask(prompt, schema, { timeout?, default?, options?, comment?, event? }) → Promise<value>
+ask(prompt, schema, { timeout?, default?, options?, comment?, tool?, event? }) → Promise<value>
+// tool: 卡片针对的工具名（permissions 引擎传），matcher 订阅按它过滤卡片（subject = tool）。
 // event: 'PermissionRequest' | 'Elicitation'，卡片走哪个生命周期事件；默认 Elicitation。
 // permissions 引擎触发时传 PermissionRequest——卡片和权限请求合成一个事件，userland 一处订阅。
 ```
@@ -195,7 +195,7 @@ spawn(n, fn, opts?) → Handle[]         // n 个独立根
 //   sync: true → await child.run() 直接返回结果（Roo new_task boomerang）
 // Handle: { promise, cancel(), events }
 
-repeat(fn, { until?, times?, fallback? }) → Promise
+repeat(task, { until?, times?, fallback? }) → Promise
 // until: 循环直到条件真
 // times: 最多次数（重试语义，吃掉 .retry）
 // fallback: 全失败回退，async，可改 store
@@ -227,7 +227,7 @@ bare tool name deny（`Bash`）自动从 context 移除工具，scoped（`Bash(r
 ```ts
 evaluate(action, resources) → 'allow' | 'deny' | 'ask'
 // 多资源合并：any deny > any ask > allow
-// deny 抛 NonRetryable（拒绝不重试）
+// deny → 这次调用被拒；run() 结束时若有 deny 抛 NonRetryable（拒绝不重试）
 // ask → 先给 userland 拍板机会（PermissionRequest 订阅），没人拍板才发 ask 卡片（once / always / reject）
 ```
 
@@ -259,28 +259,41 @@ blueprint.run(source, input?) → Promise<value>             // 执行
 blueprint.serialize(source) → string                       // JSON，进 git / store / 喂模型
 blueprint.deserialize(json) → Blueprint                    // 反序列化
 blueprint.toGraph(source) → { nodes, edges, params }       // 给块编辑器
+
+// Blueprint 实例（flow() / deserialize() 的返回值）另有两件事：
+bp.cancelSubscriptions() → void                            // 取消上一次重放创建的 when 订阅；幂等，重复 run() 也会自动先取消旧的
+bp.ir → BlueprintIR                                        // 当前 IR，只读（每次 run 刷新）
 ```
 
-agent 节点带 `source` 字段：原始配置原文（Roo mode frontmatter + rules files、opencode agent Markdown）。serialize 包含 source，deserialize 从 source 重建 spec，round-trip 不丢原文；SDK 不解析 source，rules 路径更新是 userland 的事（导出 YAML → 改 slug → 导入）。
+agent 节点带 `source` 字段：原始配置原文（Roo mode frontmatter + rules files、opencode agent Markdown）。serialize 包含 source；deserialize 把 source 随 spec 逐字携带，round-trip 不丢原文；SDK 不解析 source，rules 路径更新是 userland 的事（导出 YAML → 改 slug → 导入）。
 
 蓝图是运行时值：`blueprint.deserialize(candidate).run(tasks)`——agent 产出 JSON 蓝图，反序列化直接执行（ADAS 元设计、子图组合、动态改图）。
 
-### 工具定义：内联在 .use()，不导出
+### 工具定义：普通对象（ToolDefinition），两条路
 
-工具就是普通对象，zod parameters，agent 内部转 JSONSchema7。不导出 tool()，不包装：
+工具就是普通对象：zod parameters + run，agent 内部转 JSONSchema7。SDK 不导出 tool()，但写法有两条等价的路，`.use()` 都收：
+
+**① 内联对象 + satisfies 保推导**（README 快速上手的路）：parameters 提成单独的 const，satisfies 把 run 参数类型绑上去——q 自动是 string，不是 any / unknown：
 
 ```ts
-// 定义 = 普通对象，zod 推导 run 参数类型
+const searchParams = z.object({ q: z.string() })
 const search = {
   name: 'search',
   description: '搜索网页',
-  parameters: z.object({ q: z.string() }),
-  run: async ({ q }) => web.search(q),        // q 自动是 string，不是 any
+  parameters: searchParams,
+  run: async ({ q }) => web.search(q),        // q 自动是 string：satisfies 保住推导
   timeout?: number,
-}
+} satisfies ToolDefinition<typeof searchParams>
 
 agent('name').use(search, otherTool, 'read', ['edit', { fileRegex: '\\.ts$' }])
 // .use() 内部：zod parameters → agent-core Tool（JSONSchema7），喂 send()
+```
+
+**② tool() 薄包装**（examples/ 的路）：UseInput 是联合类型，TS 从内联对象字面量推不出泛型 P，run 参数会退化——examples/userland/tool.ts 用显式泛型从 parameters 推 run 参数。它是 userland 自己的包装（SDK 不导出，宿主里照写几行一样）：
+
+```ts
+// examples/userland/tool.ts：(name, description, parameters, run) → .use() 收的普通对象
+const search = tool('search', '搜索网页', z.object({ q: z.string() }), ({ q }) => web.search(q))
 ```
 
 模型驱动委派的路由工具（route / Task / switch_mode / new_task）也是普通对象，`.use()` 进 agent 或直接给 spawn 用。
@@ -433,10 +446,10 @@ Append your trace to activity. Search other workers' traces before duplicating.`
     .permissions({
       order: 'last-wins',
       rules: [
-        { action: 'shell', resource: 'bash *', effect: 'ask' },        // guard：问人
+        { action: '*', resource: '*', effect: 'allow' },               // allow-all 打底，写在前面
+        { action: 'shell', resource: 'bash *', effect: 'ask' },        // last-wins：写在后面的 ask 压过 allow-all 打底（guard：问人）
         { action: 'shell', resource: 'nmap *', effect: 'ask' },
         { action: 'shell', resource: 'proxyRequest *', effect: 'ask' },
-        { action: '*', resource: '*', effect: 'allow' },
       ],
     })
   // approvals 持久化 + scanner 拆子命令 = userland
@@ -466,14 +479,14 @@ Append your trace to activity. Search other workers' traces before duplicating.`
     .recall('far')
 
   // ── 闭环 ──
-  // 图变更唤醒 planner：initial 跑第一轮，debounce 2 秒
-  when(world, { debounce: 2000, initial: true, run: () => planner.run({ tick: Date.now() }) })
+  // 图变更唤醒 planner：initial 跑第一轮，debounce 2 秒。agent 必带：重放没有 run 回调，只靠 agent.run(payload) 再驱动
+  when(world, { debounce: 2000, initial: true, agent: planner, run: () => planner.run({ tick: Date.now() }) })
 
   // done → reporter 归并出报告
-  when(done, { run: async d => { if (d) await reporter.run({ findings: world.query({ node: 'finding' }) }) } })
+  when(done, { agent: reporter, run: async d => { if (d) await reporter.run({ findings: world.query({ node: 'finding' }) }) } })
 
   // 新资产 → enrich 补全（资产图变更）。when<GraphChange> 收窄载荷：addedNodes 是图变更新增节点数组（变更还有 removedNodes / addedEdges / removedEdges）
-  when<GraphChange>(assets, { debounce: 5000, run: change => enrich.run({ newAssetIds: (change.addedNodes ?? []).map(a => a.id) }) })
+  when<GraphChange>(assets, { debounce: 5000, agent: enrich, run: change => enrich.run({ newAssetIds: (change.addedNodes ?? []).map(a => a.id) }) })
 
   // 8 worker 抢意图：take id（空队列阻塞等 push）→ END 哨兵收工；执行失败重试 2 次，全失败记过程
   const workers = spawn(8, async () => {
@@ -504,7 +517,7 @@ export const operator = flow('operator', async () => {
   const mainagent = agent('mainagent')
     .system(`Talk to operator. Answer questions, show progress, request decisions.`)
     .recall('far')
-  when(inbox, { run: m => mainagent.run(m.text) })
+  when(inbox, { agent: mainagent, run: m => mainagent.run(m.text) })
 })
 ```
 
@@ -529,7 +542,7 @@ const Spec = z.json()
 
 // 三个 agent 共用一份模型配置；readArchive / readFramework / readDomain 这类读源工具是 userland 实现（片段省略），
 // 完整可运行版在 examples/adas.ts——它把 archive 直接放进 meta.run 的输入，不另设读源工具
-const model = { model: 'claude-sonnet-4.5', baseURL: 'https://your-relay.example.com/v1', apiKey: 'sk-xxx', protocol: 'anthropic' as const }
+const model = { model: 'claude-sonnet-4-5', baseURL: 'https://your-relay.example.com/v1', apiKey: 'sk-xxx', protocol: 'anthropic' as const }
 
 const meta = agent('meta').model(model)
   .system(`Design a new agent as a blueprint spec. Read the archive. Propose something novel. Output complete blueprint JSON.`)
@@ -545,8 +558,8 @@ const repair = agent('repair').model(model)
 
 export const adas = flow('adas', async context => {
   const input = context.input as { domain?: string; framework?: string; tasks?: string[]; iterations?: number }   // 边界收窄一次
-  const archive = store.log('archive', { schema: z.object({ blueprint: Spec, score: z.number() }), scope: 'global' })
-  const evalResult = store.json('eval-result', { scope: 'task', default: { ok: false, score: 0 } })
+  const archive = store.log('adas-archive', { schema: z.object({ blueprint: Spec, score: z.number() }), scope: 'global' })
+  const evalResult = store.json('adas-eval', { scope: 'task', default: { ok: false, score: 0 } })
 
   const iterations = input.iterations ?? 1
   // repeat 的 times 是重试语义（第一次成功就返回），迭代轮数用普通 for——每轮都是完整的一轮设计-反思-评估
@@ -624,29 +637,31 @@ export default flow('opencode', async context => {
   let instance = manager.open(input.sessionId ?? 'main')
 
   // Tab 切 primary agent：宿主发 ConfigChange（载荷 { name: 'agent', to }），重建带 history，model 不变
-  const tab = when('ConfigChange', { matcher: 'agent', run: ({ to }: any) => {
+  const tab = when('ConfigChange', { matcher: 'agent', agent: instance, run: ({ to }: { to?: string }) => {
+    if (!to) throw new Error('opencode: ConfigChange 缺 to（宿主发错载荷）')   // 缺 to 直接点名：静默兜底会让 session 悄悄切到 coder 键
     instance = Agent.from(subagents[to] ?? subagents.coder, { history: [...instance.history], id: `tab-${to}` })
     manager.save(to, instance)
   }})
 
-  // 审批：先查 durable 记录（userland approvals），没有才问人；卡片和权限请求合成 PermissionRequest 一个事件
+  // 审批：先查 durable 记录（userland approvals），没有才问人；卡片和权限请求合成 PermissionRequest 一个事件。
+  // 这个订阅只收探针：agent 过滤只认本 instance 的 emit；ask 卡片经 ask.answer 回答，不走这个订阅。
+  type PermissionProbe = { tool: string; resources: string[] }
   const persist = approvalsFor(approvals)
-  const permission = when('PermissionRequest', { run: async (p: any) => {
-    if (p.id) return undefined                                          // 这是 ask 卡片本身：等人回答，不拍板
-    const saved = persist.find(p.tool)
+  const permission = when('PermissionRequest', { agent: instance, run: async (probe: PermissionProbe) => {
+    const saved = persist.find(probe.tool)
     if (saved?.decision === 'reject' || saved?.decision === 'reject-always') return { decision: 'deny', reason: 'approvals 记录：reject' }
     if (saved) return { decision: 'allow' }
-    const { choice } = await ask(`允许 ${p.tool} 运行？`, z.object({ choice: z.enum(['once', 'always', 'reject', 'reject-always']) }), {
+    const { choice } = await ask(`允许 ${probe.tool} 运行？`, z.object({ choice: z.enum(['once', 'always', 'reject', 'reject-always']) }), {
       options: ['once', 'always', 'reject', 'reject-always'],
       default: { choice: 'once' as const },                             // 超时落 default（as const 保住字面量类型）
       timeout: 60_000,
     })
     if (choice === 'reject') return { decision: 'deny', reason: 'human rejected' }
     if (choice === 'reject-always') {                                    // 这次拒绝 + 记住：下次直接拒
-      persist.set(p.tool, { decision: choice })
+      persist.set(probe.tool, { decision: choice })
       return { decision: 'deny', reason: 'human rejected (remembered)' }
     }
-    if (choice === 'always') persist.set(p.tool, { decision: choice })  // always → durable 记录：下次直接放行（userland 的事）
+    if (choice === 'always') persist.set(probe.tool, { decision: choice })  // always → durable 记录：下次直接放行（userland 的事）
     return { decision: 'allow' }                                        // once / always 放行这一次；decision 枚举收 allow / deny / once / always / reject
   }})
 
@@ -661,6 +676,8 @@ export default flow('opencode', async context => {
   return { text: answer.text, agent: instance.name }
 })
 ```
+
+**完整可运行版（agent 过滤、缺 to 点名抛错、handles 数组 finally 收口、Tab 切后重订阅）在 examples/opencode.ts。**
 
 ### Roo Code
 
@@ -719,17 +736,24 @@ export default flow('roo', async context => {
   const messages = input.messages ?? []
   for (const m of messages) inbox.push(m)
   let replies = 0
+  const failures: string[] = []
   if (messages.length > 0) {
     await repeat(async () => {
       const message = await inbox.take()
-      const reply = await instance.run(message, { onEvent: input.onEvent })
-      replies++
-      return reply.text
-    }, { until: () => replies >= messages.length && inbox.empty() })
+      replies++                            // 消息消费掉就计数：模型出错也算（否则 until 永不真，下轮 take 永远阻塞）
+      try {
+        await instance.run(message, { onEvent: input.onEvent })
+      } catch (error) {
+        failures.push(String(error))       // 模型出错：记下，循环不死锁——repeat 没给 times 是无限重试，空队列 take 会永久阻塞
+      }
+      return replies
+    }, { until: () => replies >= messages.length })   // 按消费计数就够：replies 在 take 后已计数，不需要 inbox.empty()
   }
-  return { replies, mode: selectedMode.load() }
+  return { replies, failures, mode: selectedMode.load() }
 })
 ```
+
+**完整可运行版（先计数、catch 错误防死锁、finally 收口 when 句柄）在 examples/roo-code.ts。**
 
 无步数上限概念：终止靠 mode 切换 + 手动循环。
 
@@ -865,11 +889,12 @@ export default flow('claude-code', async context => {
 2. **src/utils/errors.ts**：先准备跨文件使用的基础错误（debounce 单一消费者是 when，内联在 when.ts）。
 3. **src/store.ts**：实现 name+scope 解析、默认 memory 后端、json / queue / log / graph。
 4. **src/agent.ts**：实现 builder、工具定义转换、Agent.from()、run()/swap()/emit()，接上 agent-core 和 permissions 引擎。
+4.5. **src/permissions.ts + src/memory.ts + src/tools.ts**：从 agent.ts 单拆——规则判定、memory 四段拼装、.use() 转换各自是一套完整逻辑（见 AGENTS.md 消环契约）。
 5. **src/spawn.ts + src/repeat.ts**：实现子任务、并发上限、取消、循环和重试。
 6. **src/when.ts + src/ask.ts**：实现事件订阅和人在环路。
 7. **src/flow.ts**：实现 flow()、FlowContext 和记录模式编译。
 8. **src/blueprint.ts**：实现 run / serialize / deserialize / toGraph；依赖已经稳定的 AgentSpec、Store 声明和 Flow 节点。
-9. **src/index.ts + 根 index.ts**：八个公共导出集中出口，调用者只使用 `import { ... } from 'agent-sdk'`。
+9. **src/index.ts**：八个公共导出集中出口，调用者只使用 `import { ... } from 'agent-sdk'`（构建 rootDir 是 src，dist/index.js 就是它的编译产物，没有根转手文件）。
 10. **tests/**：按公共主体逐个验证，permissions 单独覆盖。
 11. **examples/**：chat → pipeline → parallel → artex → adas → voyager → smallville → evolve → opencode → roo-code → claude-code。`examples/userland/` 只做宿主组装示范，不进入 SDK 导出。
 

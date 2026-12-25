@@ -5,9 +5,8 @@
  真实模型：设 SDK_BASE_URL / SDK_API_KEY / SDK_MODEL 后直接跑。
 */
 
-import { agent, flow } from 'agent-sdk'
-
-import { model } from './model.js'
+import { agent, flow } from 'agent-sdk'                      // SDK 两个主体：建 agent、flow 编排
+import { model } from './model.js'                           // 共用模型配置（env 指模型服务）
 
 export const chat = flow('chat', async context => {
     const input = context.input as { messages?: string[] }          // 边界收窄一次：input 结构由宿主定

@@ -20,23 +20,27 @@
 
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import { useBackend } from '../src/index.js'
+import { useBackend, clearStates } from '../src/index.js'
+import { bus } from '../src/when.js'                                       // bus 住 when.ts（非公共导出）：清事件订阅要直接够到模块级 subscriptions 表
+import { clearPending } from '../src/ask.js'                               // ask 待答表住 ask.ts（非公共导出）：清没回答的 ask 要直接够到模块级 pending 表
+import { clearCaches } from '../src/memory.js'                             // memory 内容缓存住 memory.ts（非公共导出）：清记忆文件缓存要直接够到模块级 fileCache / dirCache
 import type { Answer, ToolDefinition } from '../src/index.js'
-// 假模型服务共用夹具：SSE 回复体生成（scripts/build.ts / scripts/run-examples.ts 用同一份）
-import { sseBody } from '../scripts/fake-model.js'
+// 假模型服务共用夹具：SSE 回复体生成 + token 数单一来源（scripts/build.ts / scripts/run-examples.ts 用同一份）
+import { sseBody, FAKE_TOKENS } from '../scripts/fake-model.js'
 import type { ReplyStep } from '../scripts/fake-model.js'
+// 本地假服务共用 listen：listen(0) 失败（EACCES / EADDRINUSE）reject 带原因，不静默挂死（build / run-examples 用同一份）
+import { listen } from '../scripts/listen.js'
 
 // 一次脚本化回复：文字，或若干工具调用（可以同时有）。与假服务夹具（scripts/fake-model.ts）同一形状。
 export type Step = ReplyStep
 
-// v4 协议要的用量形状：只填测试关心的字段。
+// v4 协议要的用量形状：数字从 FAKE_TOKENS 推导（假模型 token 数的单一来源在 scripts/fake-model.ts）。
 const USAGE = {
-    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
-    outputTokens: { total: 5, text: 5, reasoning: 0 },
+    inputTokens: { total: FAKE_TOKENS.input, noCache: FAKE_TOKENS.input, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: FAKE_TOKENS.output, text: FAKE_TOKENS.output, reasoning: 0 },
 }
 
 // 一串流 chunk → 一个 ReadableStream。
@@ -52,11 +56,12 @@ export function streamOf(chunks: unknown[]): ReadableStream {
 // 一步 → v4 协议的内容块（doGenerate 用）。
 function contentOf(step: Step) {
     return [
-        ...(step.text ? [{ type: 'text', text: step.text }] : []),
-        ...(step.calls ?? []).map((call, index) => ({
+        ...(step.text ? [{ type: 'text', text: step.text }] : []),      // text 块：step 有文字才加一块（空数组 spread 不贡献东西）
+        ...(step.calls ?? []).map((call, index) => ({                   // tool-call 块：每个调用映射一块
             type: 'tool-call',
             toolCallId: call.id ?? `call_${index}`,
             toolName: call.name,
+            // v4 协议要 input 是 JSON 字符串（不是对象）：流式那边分两半发，doGenerate 原样给
             input: JSON.stringify(call.input ?? {}),
         })),
     ]
@@ -71,7 +76,8 @@ export function chunksOf(step: Step): unknown[] {
         { type: 'text-end', id: 't' },
     )
     // filter 不能把联合收窄到 tool-call 成员（contentOf 回混合形状数组）：cast 到过滤后的 tool-call 形状
-    const toolCalls = contentOf(step).filter(one => one.type === 'tool-call') as { toolCallId: string; toolName: string; input: string }[]
+    const toolCalls = contentOf(step).filter(one => one.type === 'tool-call') as
+        { toolCallId: string; toolName: string; input: string }[]
     for (const part of toolCalls) {
         const half = Math.ceil(part.input.length / 2)
         chunks.push(
@@ -163,26 +169,23 @@ export type MockServer = {
 // mockServer：本地 HTTP 假服务。responses 按顺序回放（用完重复最后一步），每条是一个 Step；
 // requests 记下 agent-core 真发出去的 OpenAI chat 协议请求体，方便断言"这一笔发了什么"。
 export async function mockServer(responses: Step[]): Promise<MockServer> {
+    // 空 responses：responses[-1] 是 undefined，sseBody 抛的 TypeError 离现场远
+    if (responses.length === 0) throw new Error('mockServer 至少要一个 response')
     let index = 0
     const requests: Record<string, unknown>[] = []
     const server = createServer((req, res) => {
-        let body = ''
+        let body = ''                                               // 请求体分块到达，先攒完整
         req.on('data', chunk => { body += chunk })
         req.on('end', () => {
-            requests.push(JSON.parse(body || '{}'))
+            requests.push(JSON.parse(body || '{}'))                 // 记下发出去的请求体：断言从这里读
+            // 按序回放，用完重复最后一步：Math.min 把下标钉在最后一步；长度已查非空，断言就是那条边界
             const step = responses[Math.min(index++, responses.length - 1)]!
             // SSE 三段（内容块、收尾块带 usage、[DONE]）：形状住 scripts/fake-model.ts（build / run-examples 共用同一份）
             res.writeHead(200, { 'Content-Type': 'text/event-stream' })
             res.end(sseBody(step))
         })
     })
-    // listen 失败（EACCES：Windows 保留端口段正好分到这里；EADDRINUSE）要 reject 带原因，
-    // 不能只挂 resolve 回调——否则 promise 永不落定，测试文件静默挂死。
-    await new Promise<void>((resolve, reject) => {
-        server.once('error', error => reject(new Error(`mockServer listen 失败：${error.message}`)))
-        server.listen(0, '127.0.0.1', resolve)
-    })
-    const port = (server.address() as AddressInfo).port     // listen(0) 成功后 address 必是 AddressInfo（带 port）
+    const port = await listen(server)
     return {
         baseURL: `http://127.0.0.1:${port}/v1`,
         requests,
@@ -232,9 +235,14 @@ export const bash = {
     run: args => ({ output: `ran ${args.command}` }),
 } satisfies ToolDefinition<typeof bashParams>
 
-// 装一个全新空后端。模块级 states 注册表清不掉——已创建的 store 句柄还拿着旧状态，
-// 所以测试各用唯一 key 名隔离。
-export function freshMemoryBackend(): void {
+// 装全新空后端 + 清空 states 注册表 + 清空 when 的事件订阅 + 清空 ask 待答表 + 清空 memory 内容缓存：
+// 测试隔离由代码担保——每个测试文件顶部 beforeEach 都在每个测试前跑它。
+// 已创建的句柄还拿着旧状态——先清再建句柄（各测试的句柄都在测试体内创建）。
+export function resetTestIsolation(): void {
     const memory = new Map<string, unknown>()
     useBackend({ load: key => memory.get(key), save: (key, value) => { memory.set(key, value) } })
+    clearStates()
+    bus.clearAll()                                                          // when 的事件订阅也清：隔离担保补全成代码级（store 状态 + bus 订阅）
+    clearPending()                                                           // ask 的待答表也清：没回答又没超时的 ask 不带进下一个测试
+    clearCaches()                                                            // memory 的文件 / 目录内容缓存也清：同路径跨用例复用且 mtime 没变时旧内容不漏进下一个测试
 }

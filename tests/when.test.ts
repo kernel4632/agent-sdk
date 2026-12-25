@@ -5,14 +5,17 @@
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFile, appendFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agent, when, store } from '../src/index.js'
 import type { FilePayload, GraphChange } from '../src/index.js'
-import { sleep, waitFor, tempDir } from './helpers.js'
+import { resetTestIsolation, sleep, waitFor, tempDir } from './helpers.js'
+
+// 隔离担保：store 注册表 / bus 订阅 / ask 待答表都是模块级——每个测试前清一遍，测试互不串（句柄都在测试体内建）。
+beforeEach(resetTestIsolation)
 
 test('when store：变更触发 run，payload 是新值；cancel 后不再触发', async () => {
     const done = store.json('t-when-json', { scope: 'task', default: 'idle' })
@@ -38,6 +41,20 @@ test('when store：graph 源的 payload 是变更记录（addedNodes 等四个�
     await waitFor(() => seen.length === 1)
     assert.deepEqual(seen[0].addedNodes?.map(n => n.id), ['a1'])
     assert.deepEqual(seen[0].removedEdges, [])
+    h.cancel()
+})
+
+test('when store：graph 源 updateNode 进 updatedNodes，不进 addedNodes', async () => {
+    const world = store.graph('t-when-graph-update', { scope: 'task', nodes: { asset: z.object({ id: z.string(), status: z.string() }) } })
+    const seen: GraphChange[] = []
+    const h = when<GraphChange>(world, { run: change => { seen.push(change) } })
+    world.addNode('asset', { id: 'a1', status: 'pending' })
+    await waitFor(() => seen.length === 1)
+    world.updateNode('asset', 'a1', { status: 'done' })
+    await waitFor(() => seen.length === 2)
+    // 更新走 updatedNodes：订阅方（如 artex 的 enrich）不会把已有节点当新增重新处理
+    assert.deepEqual(seen[1].updatedNodes?.map(n => [n.id, n.status]), [['a1', 'done']])
+    assert.deepEqual(seen[1].addedNodes, [])
     h.cancel()
 })
 
@@ -168,19 +185,23 @@ test('when：run 抛错 → promise 以该错误 reject，订阅停掉', async (
     assert.deepEqual(seen, [1])
 })
 
-test('when 事件源：run 抛错与 store 源统一——订阅结束、错误进流和 promise、emit 方也看到', async () => {
+test('when 事件源：run 抛错——订阅结束、错误进流和 promise；emit 接住，后面的订阅照跑', async () => {
     const a = agent('throw-event')                        // emit 不需要 model：bus 只认 instance 身份
     const h = when('Notification', { run: () => { throw new Error('src-boom') } })
+    const order: string[] = []
+    const h2 = when('Notification', { run: () => { order.push('second') } })   // 抛错订阅之后的订阅：应照跑
     const seen: unknown[] = []
     void (async () => { for await (const e of h.events) seen.push(e) })()
-    await assert.rejects(a.emit('Notification', { tool: 'x' }), /src-boom/)   // emit 方（decision 路径）看到错
+    assert.equal(await a.emit('Notification', { tool: 'x' }), undefined)       // emit 接住错：没 decision、也不抛
+    assert.deepEqual(order, ['second'])                                        // 循环继续：后面的订阅不被抛错中止
     await assert.rejects(h.promise, /src-boom/)                                // 句柄 promise 以同一错误拒绝
-    assert.equal(await a.emit('Notification', { tool: 'x' }), undefined)      // 订阅已结束：emit 没有订阅者了
+    assert.equal(await a.emit('Notification', { tool: 'x' }), undefined)      // 第一个订阅已结束：不再有它的订阅者
     await sleep(20)
     assert.equal(seen.length, 2)                             // 事件流：payload 和错误都在
     assert.deepEqual(seen[0], { tool: 'x' })
     assert.ok(seen[1] instanceof Error && (seen[1] as Error).message === 'src-boom')
     h.cancel()
+    h2.cancel()
 })
 
 test('when 事件源：回调里取消自己不跳过下一个订阅（快照遍历）', async () => {
@@ -231,12 +252,12 @@ test('when：Handle events 泛型——events 流出 payload（T）和 run 抛�
     await iterator.return?.()
 })
 
-test('when 事件：run 抛错 → emit 以该错误 reject，payload 和错误都进 events 流', async () => {
+test('when 事件：run 抛错 → emit 不抛（接住），payload 和错误都进 events 流', async () => {
     const a = agent('evt-throw')                        // emit 只走 bus，不需要模型
     const seen: unknown[] = []
     const h = when('Notification', { run: p => { seen.push(p); throw new Error('handler boom') } })
     const iterator = h.events[Symbol.asyncIterator]()
-    await assert.rejects(a.emit('Notification', { tool: 'Bash' }), /handler boom/)
+    assert.equal(await a.emit('Notification', { tool: 'Bash' }), undefined)   // emit 接住错：返回 undefined，不 reject
     assert.deepEqual(seen, [{ tool: 'Bash' }])
     // 流里先 payload 后错误：for await 的消费者两个都看得见
     assert.deepEqual((await iterator.next()).value, { tool: 'Bash' })

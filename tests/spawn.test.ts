@@ -4,10 +4,13 @@
  跑法：npm test。
 */
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, Cancelled, isCancelled } from '../src/index.js'
-import { sleep, waitFor } from './helpers.js'
+import { resetTestIsolation, sleep, waitFor } from './helpers.js'
+
+// 隔离担保：store 注册表 / bus 订阅 / ask 待答表都是模块级——每个测试前清一遍，测试互不串（句柄都在测试体内建）。
+beforeEach(resetTestIsolation)
 
 test('spawn 单根：promise 拿到结果，cancel 幂等不炸', async () => {
     const h = spawn(async () => 42)
@@ -156,9 +159,20 @@ test('onEvent：子任务 emit 的事件实时流回父；handle.events 也拿�
 })
 
 test('child 上下文：session 原样透传，spawn 不解释', async () => {
-    const h = spawn(async child => child.session, { session: { history: [{ role: 'user' }], agentType: 'shell', isolation: 'worktree' } })
+    const h = spawn(async child => child.session, {
+        session: { history: [{ role: 'user' }], agentType: 'shell', isolation: 'worktree' },
+    })
     const session = await h.promise
     assert.deepEqual(session, { history: [{ role: 'user' }], agentType: 'shell', isolation: 'worktree' })
+})
+
+test('n / limit：不是 ≥ 1 的整数（小数 / Infinity / NaN / 0）入口抛清晰错误，不裸炸', () => {
+    assert.throws(() => spawn(2.5, async () => 1), /n 必须是 ≥ 1 的整数/)      // 小数：只跑 2 根 IR 却记 2.5
+    assert.throws(() => spawn(Infinity, async () => 1), /n 必须是 ≥ 1 的整数/) // Array.from length 超限会裸 RangeError
+    assert.throws(() => spawn(0, async () => 1), /n 必须是 ≥ 1 的整数/)
+    assert.throws(() => spawn(NaN, async () => 1), /n 必须是 ≥ 1 的整数/)
+    assert.throws(() => spawn(async () => 1, { limit: 2.5 }), /limit 必须是 ≥ 1 的整数/)
+    assert.throws(() => spawn(async () => 1, { limit: Infinity }), /limit 必须是 ≥ 1 的整数/)
 })
 
 test('Cancelled 错误类：名字和实例判断都对', () => {

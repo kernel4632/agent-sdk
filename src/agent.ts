@@ -1,10 +1,17 @@
 /*
  agent——agent 主体：builder 写 spec，instance 跑。
- permissions 引擎（规则 → allow/deny/ask 判定）住在 src/permissions.ts，这里只做接线。
+ permissions 引擎（规则 → allow/deny/ask 判定）住在 src/permissions.ts、memory 四段拼装住在 src/memory.ts、
+ .use() 条目 → core Tool 转换住在 src/tools.ts，这里只做接线。
 
  调用示例：
-   import { agent } from 'agent-sdk'
+   import { agent, Agent } from 'agent-sdk'
+   import { z } from 'zod'
 
+   const searchTool = {                                            // 工具对象（.use() 收的形状）：zod parameters + run 实现
+       name: 'search', description: '搜索代码',
+       parameters: z.object({ query: z.string() }),
+       run: async ({ query }: { query: string }) => `${query}：三条匹配`,
+   }
    const coder = agent('coder')
      .model({
        model: 'claude-sonnet-4-5',
@@ -19,15 +26,14 @@
      .workingDir(process.cwd())
 
    const answer = await coder.run('fix the bug')        // run() 全循环：think→tool→observe，直到模型停调工具或 stop()
-   coder.swap(anotherSpec)                              // 换 spec 保留 history（Roo 切 mode / opencode Tab 切）
+   coder.swap({ ...coder.spec, system: 'You are a reviewer.' })    // 换 spec 保留 history（Roo 切 mode / opencode Tab 切）
    coder.stop()                                         // 立即取消当前运行，不等工具
-   await coder.emit('UserPromptSubmit', { prompt })     // 触发生命周期事件（when(name) 订阅的那套），拿回 decision
+   await coder.emit('UserPromptSubmit', { prompt: '继续' })      // 触发生命周期事件（when(name) 订阅的那套），拿回 decision
    coder.spec.description = '通用编码 agent'             // spec 字段不是方法：委派选 agent 时暴露给模型
    coder.evaluate('Bash', ['git push origin'])          // permissions 引擎入口：'allow' | 'deny' | 'ask'
 
    // 从 JSON spec 重建 per-session 实例（blueprint 反序列化重放 / session resume 都用它）：
-   import { Agent } from 'agent-sdk'
-   const restored = Agent.from(spec, { history: savedHistory, id: 'session-1' })
+   const restored = Agent.from(coder.spec, { history: coder.history, id: 'session-1' })
 
  语义（plan.md「核心语义」）：
    - .run() = agent-core send() 的薄包装。Config 的 loop / compact / retry 原样生效，SDK 不重应用。
@@ -35,7 +41,8 @@
    - 没有 SDK 级中途闸：干完（模型停调工具）或杀（stop()）。预算闸在 userland：看 Answer.usage，超了手动 stop()。
    - mode 隐式：spawn(task) 出来 = subagent，agent.run() 直接 = primary。没有 .mode()。
    - run() 自己恰好发一次 Stop（成功）/ StopFailure（出错）；调用方别再补发（补发就是双发）。
-   - Stop / StopFailure / PermissionDenied 是通知类事件：订阅方抛错被吞（.catch），不劫持 run 的主结果 / 主错误 / tool-approve 判定。
+   - Stop / StopFailure / PermissionDenied 是通知类事件：订阅方抛错由 bus.emit 通用路吞掉（when.ts），
+     不劫持 run 的主结果 / 主错误 / tool-approve 判定。
    - Agent.Tool.load 是 agent-core 读取器的原样透传：工具文件读成工具对象喂 .use()（占位工具的报错指路指向它）。
    - spec 是纯数据（能进 store、能被模型生成、能 Agent.from 重建）；instance = spec + history + permissions 引擎。
    - recall 从不截断 history（core 契约：history 只增不删）：none / near 追加 role:'compact' 标记把旧历史折进去，
@@ -48,36 +55,36 @@
    - 默认 base policy：allow-all + .env ask（permissions.ts BASE_POLICY），不硬编码危险工具列表。
 */
 
-import { randomUUID } from 'node:crypto'
-import { readFileSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { z } from 'zod'
-import { Agent as CoreAgent } from '@kernel4632/agent-core'
+import { randomUUID } from 'node:crypto'                     // 生成 compact 标记的 uuid（#applyRecall）
+import { z } from 'zod'                                      // AskDecisionSchema：问人回答的形状
+import { Agent as CoreAgent } from '@kernel4632/agent-core'  // core agent：send 全循环本体、Tool.load 透传
 import type {
-    Callbacks, Config as CoreConfig, FileTool, Input as CoreInput, Message as CoreMessage, Tool as CoreTool, ToolApproveEvent,
+    Callbacks, Config as CoreConfig, Input as CoreInput, Message as CoreMessage, ToolApproveEvent,
 } from '@kernel4632/agent-core'
-import { bus } from './when.js'
-import { ask } from './ask.js'
-import { NonRetryable } from './utils/errors.js'
-import { matchWildcard } from './utils/match.js'                     // 通配符匹配和 when 的事件 matcher 同一份实现
-import { isPlainObject } from './utils/plain-object.js'              // 普通对象判断：挖嵌套结构找资源串（和 permissions 共用）
-import { toolSchemaOf } from './utils/json-schema.js'                  // 工具 parameters 三步策略单一来源
-import { recordRun } from './utils/recording.js'                     // 蓝图记录：run 节点在本体经注册表记（flow.ts 顶层装实现）
-import { effectivePermissions, evaluate, groupMembers, groupNames, visibleTools } from './permissions.js'
-import { ASK_DECISIONS } from './types.js'                           // permissions 问人兜底回答枚举（运行时单一来源）
+import { bus } from './when.js'                              // 生命周期事件总线（when.ts）：emit 分发给 when(事件名) 的订阅
+import { ask } from './ask.js'                               // 问人卡片（ask.ts）：permissions ask 没人拍板时的兜底卡片
+import { assembleSystem } from './memory.js'                 // system 的 memory 四段拼装（memory.ts）：buildConfig 用它
+import { buildTools } from './tools.js'                      // .use() 条目 → core Tool 转换（tools.ts）：#sync 每轮现展开
+import { NonRetryable } from './utils/errors.js'             // 不可重试错误：run 有 deny 时抛，repeat 跳过剩余重试
+import { isPlainObject } from './utils/plain-object.js'      // 普通对象判断：挖嵌套结构找资源串（和 permissions 共用）
+import { recordRun } from './utils/recording.js'             // 蓝图记录：run 节点在本体经注册表记（flow.ts 顶层装实现）
+// permissions 引擎：规则判定 / 可见工具（组展开住在 tools.ts 的 buildTools 里）
+import { effectivePermissions, evaluate, visibleTools } from './permissions.js'
+import { ASK_DECISIONS } from './types.js'                   // permissions 问人兜底回答枚举（运行时单一来源）
 import type {
-    Agent as AgentShape, AgentSpec, AgentFromOptions, LifecycleEvent, ModelConfig,
+    AgentContract, AgentSpec, AgentFromOptions, LifecycleEvent, ModelConfig,
     PermissionsConfig, PermissionEffect, PermissionDecision,
-    RecallMode, RunOptions, SystemSpec, ToolDefinition, UseInput, Answer,
-} from './types.js'
+    RecallMode, RunOptions, SystemSpec, UseInput, Answer,
+} from './types.js'                                          // 公共类型枢纽（types.ts）：AgentSpec / PermissionDecision 等形状
 
 // ================= 常量 =================
 
 // recall('near') 保留的条数（约值，不是硬承诺）：从窗口内第一条 user 消息切，保证一轮不被劈成两半。
+// 20 的取舍：典型单轮工具链（一句用户输入 + 若干 tool-call / tool-result + 收尾）约十几条，20 条盖得住一轮；
+// 再小一轮会被劈成两半，切点回退（#pushMarker 的 tool 回退）也救不回整轮。
 const NEAR_MESSAGES = 20
 
-// recall compact 标记的前缀：#applyRecall 认自己的旧标记、生成 none / near 的标记内容，三处都用它。
+// recall compact 标记的前缀：只给 #removeOwnMarker 的 startsWith 认旧标记用。标记内容在 push 处写全字面量，不用它拼。
 const RECALL_MARKER = 'recall(\''
 
 // permissions 问人的兜底：60s 超时（plan Roo 契约），超时用 default reject——安全默认：没人看着 = 不开（.env 这类 ask 一律拒）。
@@ -96,20 +103,25 @@ const AskDecisionSchema = z.object({ decision: z.enum(ASK_DECISIONS), reason: z.
  * agent(name)：builder 入口。六个方法全是 spec 字段写入器，写完直接 .run()。
  * instance = spec + history + permissions 引擎；N 个 session = N 个 instance（Agent.from 各建各的）。
  * description 不是方法、是 spec 字段（types.ts 契约）：a.spec.description = '...'，模型驱动委派 agent 才设。
+ * 命名分工（两处只差大小写）：小写 agent(name) 是 builder 入口函数，日常调用都用它；
+ * 大写 Agent 是这个类（静态 from / Tool，Agent.from(spec) 重建实例）。
+ * 类实现的公共契约是 types.ts 的 AgentContract 接口（接口不叫 Agent：index.ts 显式导出类会遮蔽同名类型）。
  */
-export class Agent implements AgentShape {
+export class Agent implements AgentContract {
     #spec: AgentSpec                          // 纯数据 spec：builder 写它，run 时读它建 core
-    #core: CoreAgent | null = null             // agent-core 实例：第一次 run 才建（builder 写完才有 model）
-    #history: CoreMessage[]                    // 对话历史：core 消息形状（role / content 访问有类型）；交给 core 后是同一个数组，core 原地追加，swap 保留它
+    #core: CoreAgent | undefined               // agent-core 实例：第一次 run 才建——builder 阶段 .model() 可能还没调用，buildConfig 缺 model 会抛
+    // 对话历史：core 消息形状（role / content 访问有类型）；交给 core 后是同一个数组，core 原地追加，swap 保留它
+    #history: CoreMessage[]
     #id: string | undefined                    // 实例 id，宿主区分会话用；不给由 core 生成
     #approvals = new Set<string>()             // 人选过 always 的记录（工具名 + 本次资源串）：本实例内不再问；跨会话持久化是 userland 的事
+    #lastMarkerId: string | undefined          // 上一个 #pushMarker 推的标记消息 id：下轮按 id 精确认出自己的标记删除（找不到回退倒扫，见 #removeOwnMarker）
 
     constructor(spec: AgentSpec, options: AgentFromOptions = {}) {
-        this.#spec = spec
+        this.#spec = spec                            // builder 和 instance 共用同一份 spec：builder 写字段，run 读它建 core
         // AgentFromOptions.history 是 unknown[]（resume / fork 的公共契约，调用方传进来的就是 core 拿到的 history）：
         // cast 到 core 消息形状只在这一个入口，下游（#applyRecall / 交给 core）全程有类型。
         this.#history = (options.history ?? []) as CoreMessage[]
-        this.#id = options.id
+        this.#id = options.id                        // 实例 id 给宿主区分会话用；不给由 core 生成
     }
 
     /** Agent.from(spec, opts)：从 JSON spec 重建 per-session 实例（resume / fork / blueprint 重放）。 */
@@ -118,89 +130,107 @@ export class Agent implements AgentShape {
     }
 
     /** Agent.Tool：agent-core 的工具文件读取器原样透传——Agent.Tool.load(paths) 读成工具对象喂 .use()，SDK 不另造轮子。 */
-    static readonly Tool: { load(paths: string[]): Promise<FileTool[]> } = CoreAgent.Tool
+    static readonly Tool: typeof CoreAgent.Tool = CoreAgent.Tool   // 显式注解：不写的话 d.ts 发射报 TS2883（推断类型引用 agent-core 深路径的 load，不可命名）
 
     get name(): string { return this.#spec.name }                    // 实例名 = spec.name（builder agent(name) 起的同一个名）
     get spec(): AgentSpec { return this.#spec }                      // 当前 spec（纯数据）：建 core、序列化、Agent.from 重建都读它
-    get history(): readonly unknown[] { return this.#history }       // 对话历史：core 原地追加同一数组，SDK 只动 compact 标记（见 #applyRecall）
+    // 对话历史：core 原地追加同一数组，SDK 只动 compact 标记（见 #applyRecall）
+    get history(): unknown[] { return this.#history }
 
-    // --- builder：写 spec 字段，返回自身继续链 ---
+    // --- builder：写 spec 字段，返回自身继续链（六个方法的契约全见 types.ts 的 AgentContract 接口） ---
 
-    /** 模型配置，透传 agent-core Config（model / baseURL / apiKey / protocol / loop / compact / retry ...，其余宿主字段原样下传）。 */
+    // 写 spec.model：模型配置透传 agent-core Config（run 时 buildConfig 读它建 core）
     model(config: ModelConfig): Agent { this.#spec.model = config; return this }
-
-    /** system prompt。对象形式带 memory 四段（project / user / rules / auto），建实例时读文件拼进 system。 */
+    // 写 spec.system：对象形式的 memory 四段 run 时读文件拼进 system（memory.ts）
     system(prompt: string | SystemSpec): Agent { this.#spec.system = prompt; return this }
-
-    /** 加工具：工具对象（zod parameters）、组名（'read' / 'command' / 'mcp'）、带选项的组（['edit', {fileRegex}]）、它们的数组。 */
+    // 工具条目追加进 spec.use：重复调用累积，不覆盖；工具对象 / 组名 / 带选项的组都收（组展开在 run 时由 tools.ts 做）。
+    // 整组换新追加：permissions 的 effectivePermissions 和 tools.ts 的 buildTools 都按 spec.use 数组引用缓存——
+    // 原地 push 引用不变，缓存会旧。
     use(...tools: UseInput[]): Agent {
-        this.#spec.use ??= []
-        this.#spec.use.push(...tools)
+        this.#spec.use = [...(this.#spec.use ?? []), ...tools]
         return this
     }
-
-    /** agent-core 内部历史召回范围：none 每轮无状态 / far 全量 / near 最近原文。 */
+    // 写 spec.recall：历史召回范围（none / far / near，折历史的逻辑在 #applyRecall）
     recall(mode: RecallMode): Agent { this.#spec.recall = mode; return this }
-
-    /** permissions 引擎配置（order / rules / defaultMode + askTimeout / askDefault）。
-     *  不设 = BASE_POLICY（allow-all + .env ask）。 */
+    // 写 spec.permissions：permissions 引擎配置（order / rules / ask 兜底），引擎在 permissions.ts
     permissions(config: PermissionsConfig): Agent { this.#spec.permissions = config; return this }
-
-    /** session 启动 cwd，Read/Edit 规则和 memory 相对路径的 anchor。 */
+    // 写 spec.workingDir：memory 相对路径也拿它当 anchor（memory.ts 按它读）
     workingDir(path: string): Agent { this.#spec.workingDir = path; return this }
 
     // --- instance ---
 
-    /**
-     * 跑一轮 send() 全循环。input 原样给模型：字符串 / 内容块数组直接传，其它结构（ADAS 传对象）序列化成 JSON 文本。
-     * onEvent 是 agent-core Callbacks 的流式透传（text-delta / tool-call 等）。
-     */
+    /** 跑一轮全循环；契约见 types.ts 的 AgentContract。input 序列化（字符串 / 内容块数组直传、其余转 JSON）在文件末尾的 toCoreInput。 */
     async run(...args: [input?: unknown, opts?: RunOptions]): Promise<Answer> {
-        // 蓝图记录在本体：agent 节点 + run 节点 + ref 边（flow 外空操作）。hasInput = 显式传参（哪怕 undefined），重放照传。
-        // 记在 #ensure 之前：#ensure 抛（没 .model() 等）的失败 run 也进 IR——重放照跑、失败照抛，IR 不假装这次 run 成功过。
-        // rest 参数替代 arguments：args.length 直接给出显式传参个数，参数元组还带类型。
-        recordRun(this, args[0], args.length > 0)
+        // rest 元组替代 arguments：读 args.length 区分「显式传 undefined」和「没传参」（run() vs run(undefined)）——
+        // 重放按 hasInput 决定落不落 flow 的 input；元组还带类型。
         const [input, opts] = args
         const denials: string[] = []            // 本次 run 里发生过的 deny；结束时若有，抛 NonRetryable
+        // deny 错误单一构造处（成功路 / 失败路收尾共用，文案不分叉）：带 send 错误时一并捎上——
+        // send 自己抛错（模型 API 错等）且已有 deny 时，deny 和原始错误都看得见，排查不丢现场。
+        const denyError = (also?: string) => new NonRetryable(
+            `permissions denied: ${denials.join('; ')}${also ? `; 另有 send 错误: ${also}` : ''}`)
         const callbacks: Callbacks = {
             onEvent: async event => {
-                opts?.onEvent?.(event)                                  // 流式透传给调用方（RunEvent = core 的 Event，不用 cast）
-                if (event.type === 'tool-approve') await this.#approve(event, denials)   // permissions 引擎在这拦截
+                // 流式透传给调用方（RunEvent = core 的 Event，不用 cast）
+                opts?.onEvent?.(event)
+                // permissions 引擎在这拦截；#approve 抛错（卡片推送失败 / decision 过不了 schema）会穿出这里
+                // 进下面的 catch → StopFailure → 原样上抛，整次 run 中断
+                if (event.type === 'tool-approve') await this.#approve(event, denials)
             },
         }
+        let answer: Answer                      // send 的产出；catch 路必抛，走到 try 外就是成功赋值
         try {
+            // 蓝图记录在本体：agent 节点 + run 节点 + ref 边（flow 外空操作）。hasInput = 显式传参（哪怕 undefined），重放照传。
+            // 记在 #ensure 之前：#ensure 抛（没 .model() 等）的失败 run 也进 IR——重放照跑、失败照抛，IR 不假装这次 run 成功过。
+            // 在 try 内：recordRun 自己的序列化抛（如某工具 parameters 转不动 JSON Schema）也走 catch → StopFailure → 原样上抛，
+            // flow 内外行为不分叉。
+            recordRun(this, input, args.length > 0)
             // ensure / sync / recall 全在 try 内：没 .model() 时 #ensure 在这抛，失败同样走 StopFailure——
             // 契约「run 恰好发一次 Stop（成功）/ StopFailure（出错）」覆盖整个 run，不只是 send 那段。
             const core = this.#ensure()
             this.#sync(core)                       // config 和 tools 每轮现读 spec：builder 改完、swap 完下一轮生效
             this.#applyRecall()                    // recall 在 send 前折历史：none / near 追加 compact 标记，不删消息
-            const answer = await core.send(toCoreInput(input), callbacks)
-            // deny 不重试：run 内的重写不算数，抛 NonRetryable——repeat 跳过剩余重试原样抛给 flow，fallback 不接（契约在 utils/errors.ts）
-            if (denials.length) throw new NonRetryable(`permissions denied: ${denials.join('; ')}`)
-            // Stop 是通知类事件：await 保证订阅方跑完再返回（重放 / 测试的时序靠它），订阅方抛错被吞，不劫持本次 run 的主结果。
-            await this.emit('Stop', { answer }).catch(() => {})
-            return answer
+            answer = await core.send(toCoreInput(input), callbacks)
         } catch (error) {
-            // 出错收尾：触发 StopFailure 事件。载荷顶层带 reason（错误消息）：
-            // 生命周期事件的 matcher 按 subject 命中（reason 是 subject 字段之一），订阅方按失败原因过滤。
-            // StopFailure 同为通知类事件：订阅方抛错被吞，不劫持本次 run 的真实错误。
-            await this.emit('StopFailure', { error, reason: error instanceof Error ? error.message : String(error) }).catch(() => {})
+            // 出错收尾：触发 StopFailure 事件。载荷只带 reason（错误消息）：Error 实例没有可枚举属性，
+            // JSON.stringify 给 {}——重放 / when 驱动时载荷经 agent.run(payload) 序列化进模型 prompt，
+            // 带 error 等于送 "{}" 噪音。reason 是 subject 字段（matcher 按它命中），订阅方按失败原因过滤。
+            // StopFailure 同为通知类事件：订阅方抛错由 bus.emit 通用路吞掉（when.ts），不劫持本次 run 的真实错误。
+            const reason = error instanceof Error ? error.message : String(error)
+            await this.emit('StopFailure', { reason })
+            // 失败路的 deny 不静默丢：send 自己抛错（模型 API 错等）且已有 deny，NonRetryable 两者都带——
+            // repeat 见到它跳过剩余重试，原始错误消息留在文案里，排查不丢现场。
+            if (denials.length) throw denyError(reason)
             throw error
         }
+        // send 成功但有 deny：同样走 StopFailure（契约：恰好一次 Stop / StopFailure），reason 取要抛的错误消息——
+        // 订阅方过滤和调用方错误消息同源；再抛 NonRetryable——run 内的重写不算数，repeat 跳过剩余重试原样抛给 flow，
+        // fallback 不接（契约在 utils/errors.ts）。
+        if (denials.length) {
+            const denied = denyError()
+            await this.emit('StopFailure', { reason: denied.message })
+            throw denied
+        }
+        // Stop 是通知类事件：await 保证订阅方跑完再返回（重放 / 测试的时序靠它）；
+        // 订阅方抛错由 bus.emit 通用路吞掉（when.ts），不劫持本次 run 的主结果。
+        await this.emit('Stop', { answer })
+        return answer
     }
 
-    /** mid-conversation 换 spec，保留 history。Roo 切 mode / opencode Tab 切 agent 用。 */
+    /** mid-conversation 换 spec 保留 history；契约见 types.ts 的 AgentContract。 */
     swap(newSpec: AgentSpec): void {
         this.#spec = newSpec                       // 整份换掉；history 数组不动，对话接着走
         if (this.#core) this.#sync(this.#core)     // core 已建：config / tools 就地换，下一轮生效
     }
 
-    /** 立即取消当前运行，不等工具。core.stop() abort 当前取消器，loop 补完"已取消"结果后退出。 */
+    /** 立即取消当前运行；契约见 types.ts 的 AgentContract。实现：core.stop() abort 当前取消器，loop 补完"已取消"结果后退出。 */
     stop(): void {
-        void this.#core?.stop()                    // 契约是 void：不等 Stopped 返回值，要等就盯着下一次 run 的取消结果
+        // 契约是 void：不等 Stopped 返回值，要等就盯着下一次 run 的取消结果。
+        // 空 catch：stop 的拒绝不炸进程（和 when.ts / spawn.ts 同一纪律——promise 出生就挂空 catch）。
+        void this.#core?.stop().catch(() => {})
     }
 
-    /** 触发一个生命周期事件（when(name) 订阅的那套）；decision 契约见 types.ts 的 PermissionDecision。 */
+    /** 触发一个生命周期事件；契约见 types.ts 的 AgentContract 和 PermissionDecision。 */
     emit(event: LifecycleEvent, payload?: unknown): Promise<PermissionDecision | undefined> {
         // bus 诚实返回 unknown（35 个事件 decision 形状各异）：收窄到 PermissionDecision 是这条 emit 边界的职责。
         return bus.emit(event, payload, this) as Promise<PermissionDecision | undefined>
@@ -215,69 +245,112 @@ export class Agent implements AgentShape {
 
     // 第一次 run 才建 core：builder 还没 .model() 时 buildConfig 在这抛（缺 model 点名）。history 数组交出去，core 原地追加。
     #ensure(): CoreAgent {
-        if (!this.#core) this.#core = CoreAgent.create({
-            ...buildConfig(this.#spec),
-            id: this.#id,
+        if (!this.#core) this.#core = CoreAgent.create({           // 第一次 run 才建 core
+            ...buildConfig(this.#spec),                            // buildConfig 现读 spec（缺 model 在这抛）
+            id: this.#id,                                          // 实例 id 给宿主区分会话；不给由 core 生成
             history: this.#history,                   // 同一个数组交给 core（core 构造原样收下）：core 原地追加，#history 始终跟着长
-            tools: [],
+            tools: [],                                // 先空着建 core：#sync 每轮把组展开 + permissions 过滤后的工具表写进 core.tools
         })
-        return this.#core
+        return this.#core                                        // 返回已建的 core
     }
 
     // 每轮开工前把 spec 同步到 core：config（含 system / memory 重读）和 tools（组展开 + bare deny 移除）都现算。
     #sync(core: CoreAgent): void {
-        core.config = buildConfig(this.#spec)
-        core.tools = visibleTools(effectivePermissions(this.#spec), buildTools(this.#spec))
+        core.config = buildConfig(this.#spec)                        // config 每轮现建：system 的 memory 文件重读（有 mtime 缓存）
+        core.tools = visibleTools(effectivePermissions(this.#spec), buildTools(this.#spec))   // tools 每轮现展开：组展开+permissions 过滤（bare deny 移除）
     }
 
     /*
      * recall 在 send 前折历史。core 契约是 history 只增不删（截断会毒化后续请求、丢完整历史），
      * 所以 none / near 都不删消息，只追加 role:'compact' 标记：core 的 context/build 只发
-     * 标记 until 指向的消息之后的原文，标记内容折进 system。历史始终完整。
-     * none 每轮追加一个标记：history 随轮数线性变长，core 的 build 只读最后一个标记，旧标记是惰性数据。
+     * 标记 until 指向的消息之后的原文，标记内容折进 system。
+     * 历史始终完整。主线三行：far 直接走 → 删掉自己的旧标记 → 按模式推本轮标记。
+     * none 每轮只留一个标记，消息本体随轮数线性变长。
      */
     #applyRecall(): void {
         const mode = this.#spec.recall
         if (!mode || mode === 'far') return       // far：core 默认全量发，不动
+        this.#removeOwnMarker()                   // 先做减法：删掉自己的旧标记，跑一千轮不堆一千个 compact
+        this.#pushMarker(mode)                    // 按模式折历史，推本轮标记
+    }
+
+    /*
+     * 追加推新标记前，先删掉自己上一个 marker（做减法）：none/near 跑一千轮不会堆一千个 compact。
+     * 按 id 定位（#lastMarkerId）：真实收益是精确认出自己的标记——不靠 content 前缀猜、不误删 core 的压缩 marker。
+     * 性能上别误会：正向 findIndex 在 none 模式仍是 O(history)——标记每轮 push 到尾部、send() 又往它后面追加消息，
+     * 下一轮几乎要扫掉整段历史才命中；找不到才回退的倒扫反而更快（标记就在尾部附近，倒扫几步命中）。
+     * 回退倒扫只在 id 找不到时用：宿主 resume 进来的历史没记过这个 id / 标记被外部删了。
+     * 只认 SDK 自己的 marker（content 以 recall(' 开头）；core 的压缩 marker（总结文字）不动。
+     * 宿主 resume 进来的 compact 消息 content 可能不是字符串：非字符串不是自己的 marker，跳过。
+     */
+    #removeOwnMarker(): void {
         const history = this.#history             // core 消息形状：role / content 访问有类型，不用 cast
-        // 追加前先替换掉自己上一个 marker（做减法）：none/near 跑一千轮不会堆一千个 compact。
-        // 只认 SDK 自己的 marker（content 以 recall(' 开头）；core 的压缩 marker（总结文字）不动。
-        for (let index = history.length - 1; index >= 0; index--) {
-            const message = history[index]
-            if (message.role === 'compact' && message.content.startsWith(RECALL_MARKER)) history.splice(index, 1)
+        let replaced = false                      // 是否按 id 删掉了旧标记
+        if (this.#lastMarkerId !== undefined) {
+            // 按 id 定位自己的标记（上轮 #pushMarker 记下的 id）
+            const index = history.findIndex(message => message.id === this.#lastMarkerId)
+            if (index >= 0) { history.splice(index, 1); replaced = true }   // 找到：删掉
         }
+        if (!replaced) {
+            // id 没找到（resume 进来的历史没记过这个 id / 标记被外部删了）：回退倒扫，标记就在尾部附近
+            for (let index = history.length - 1; index >= 0; index--) {
+                const message = history[index]
+                if (message.role !== 'compact') continue                 // 不是 compact 标记：跳过
+                if (typeof message.content !== 'string') continue        // content 非字符串：不是自己的标记，跳过
+                if (message.content.startsWith(RECALL_MARKER)) history.splice(index, 1)   // SDK 自己的标记：删掉
+            }
+        }
+    }
+
+    // 按模式折历史，推本轮标记（role:'compact'，until 指向折叠点前一条，core 只发标记之后的原文）；
+    // 记下 #lastMarkerId：下轮 #removeOwnMarker 按 id 定位删除。
+    #pushMarker(mode: RecallMode): void {
+        const history = this.#history
         if (mode === 'none') {
             // 无状态（ARTEX 的 "each wake is fresh"）：已有历史全部折进标记，本轮只发 send() 即将追加的新输入。
             const last = history.at(-1)
-            if (last) history.push({
-                id: randomUUID(), role: 'compact', until: last.id,
-                content: `${RECALL_MARKER}none')：每轮无状态，之前的历史不发给模型`,
+            if (!last) return                                          // 空历史：没东西可折，不推标记
+            const id = randomUUID()
+            history.push({                                                      // recall('none') 的标记：每轮无状态，之前的历史不发给模型
+                id, role: 'compact', until: last.id,
+                content: "recall('none')：每轮无状态，之前的历史不发给模型",
             })
+            this.#lastMarkerId = id                                    // 记下本轮标记 id：下轮按 id 定位删除
             return
         }
         // near：只发最近约 NEAR_MESSAGES 条原文。切点：窗口内第一条 user 消息（干净的轮边界）；
-        // 窗口里没有 user（纯 assistant / tool）就切在窗口头，且头若是 tool 结果就回退到它所属的 assistant——调用和结果成对不被劈开。
-        const from = Math.max(0, history.length - NEAR_MESSAGES)
-        let cut = history.findIndex((message, index) => index >= from && message.role === 'user')
-        if (cut < 0) {
-            cut = from
-            while (cut > 0 && history[cut].role === 'tool') cut--
+        // 窗口里没有 user（纯 assistant / tool）就切在窗口头，且头若是 tool 结果就回退到它所属的 assistant——
+        // 调用和结果成对不被劈开。
+        const from = Math.max(0, history.length - NEAR_MESSAGES)          // 窗口头：最近约 NEAR_MESSAGES 条
+        // 只扫窗口内（slice 出来就是最近约 NEAR_MESSAGES 条）：findIndex 带 index >= from 在全历史上是白扫旧历史
+        const found = history.slice(from).findIndex(message => message.role === 'user')
+        let cut = found < 0 ? from : from + found                        // 切点：找到 user 切在它的位置；没找到切在窗口头
+        if (found < 0) {
+            while (cut > 0 && history[cut].role === 'tool') cut--        // 窗口头是 tool 结果：回退到它所属的 assistant，调用和结果成对不劈开
         }
         if (cut <= 0) return                                              // 0：本来就全在窗口内
-        history.push({
-            id: randomUUID(), role: 'compact', until: history[cut - 1].id,
-            content: `${RECALL_MARKER}near')：只发最近约 ${NEAR_MESSAGES} 条原文，更早的历史完整保留但不发给模型`,
+        const id = randomUUID()
+        // 折叠标记：until 指向切点前一条，core 只发标记之后的原文
+        history.push({                                                          // recall('near') 的标记：只发最近约 20 条原文，更早的保留但不发
+            id, role: 'compact', until: history[cut - 1].id,
+            content: `recall('near')：只发最近约 ${NEAR_MESSAGES} 条原文，更早的历史完整保留但不发给模型`,
         })
+        this.#lastMarkerId = id                       // 记下本轮标记 id：下轮按 id 定位删除
     }
 
     /*
      * permissions → tool-approve 接线（plan 核心语义 6）。deny 调 deny(reason)，core 记拒绝结果给模型重写；
      * allow 放行；ask 先查本实例 always 记录，再发 PermissionRequest（带 this 当 source，agent 过滤可拍板），
-     * 没人拍板才问人——卡片走 PermissionRequest 事件，超时兜底按 permissions 配置的 askTimeout / askDefault（默认 60s / reject），不永久挂死。
+     * 没人拍板才问人（#askHuman）——超时兜底按 permissions 配置的 askTimeout / askDefault
+     * （默认 60s / reject），不永久挂死。
      */
     async #approve(event: ToolApproveEvent, denials: string[]): Promise<void> {
-        const resources = resourcesOf(this.#history, event.toolCallId)    // 事件不带输入，从 history 按 toolCallId 找回：#history 就是 core 原地追加的同一数组，approve 时调用已在里面
-        const key = `${event.toolName}\u0000${resources.join('\u0000')}` // always 记录的键：工具名 + 这次调用的资源
+        // 事件不带输入，从 history 按 toolCallId 找回：#history 就是 core 原地追加的同一数组，approve 时调用已在里面
+        const resources = resourcesOf(this.#history, event.toolCallId)
+        // always 记录的键：工具名 + 排序后的资源集——同工具同资源集、参数顺序不同是同一个键，不再重新问人。
+        // 分隔符 \u0000：工具名和资源串不会含它，拼接不撞键（换逗号的话，含逗号的资源会撞键且看不见）。
+        // 复制着排：resources 原顺序还要进 evaluate 和 PermissionRequest 载荷。
+        const key = `${event.toolName}\u0000${[...resources].sort().join('\u0000')}`
         const config = effectivePermissions(this.#spec)
         const effect = evaluate(config, event.toolName, resources)
         if (effect === 'deny') {
@@ -288,19 +361,32 @@ export class Agent implements AgentShape {
         if (effect === 'allow' || this.#approvals.has(key)) return        // 规则放行，或人选过 always：直接过，不再问人
 
         // ask：userland 的 approvals 持久化经 PermissionRequest 挂进来（opencode 先查 durable 记录再决定问不问人）
-        // 订阅方抛错 = 这位拍不了板：按没人拍板处理，落到下面问人卡片；卡片路径（ask 内同事件）再抛由 ask 直达调用方（ask.ts 契约），不静默
-        const decision = await this.emit('PermissionRequest', { tool: event.toolName, resources }).catch(() => {})
-        const verdict = decision?.decision       // decision 是裁决定死字段（types.ts 的 PermissionDecision）；effect 只留 PreToolUse 拦截，不进这条路径
+        // 订阅方抛错由 bus.emit 通用路吞掉（when.ts）：decision 留 undefined，按没人拍板处理，落到 #askHuman 的卡片；
+        // 卡片路径（ask 内同事件）再抛则穿出 #approve → onEvent → core.send，进 run() 的 catch：
+        // StopFailure → 原样上抛调用方，整次 run 中断（ask.ts 契约：错误不静默）
+        const decision = await this.emit('PermissionRequest', { tool: event.toolName, resources })
+        // decision 是裁决定死字段（types.ts 的 PermissionDecision）；effect 只留 PreToolUse 拦截，不进这条路径
+        const verdict = decision?.decision
         if (verdict === 'allow' || verdict === 'once') return             // 放行这一次（once 不记录）
-        if (verdict === 'always') { this.#approvals.add(key); return }    // 放行 + 本实例记住：同工具同资源后续不再问
+        if (verdict === 'always') {
+            this.#approvals.add(key)                                      // 本实例记住：同工具同资源后续不再问
+            return
+        }
         if (verdict === 'deny' || verdict === 'blocked' || verdict === 'reject') {
             await this.#denyToolCall(event, denials, decision?.reason ?? `${event.toolName}: PermissionRequest 拒绝`)
             return
         }
-        // 没人拍板（没订阅 / 都返回 undefined / verdict 是 ask）：问人。ask 的 timeout/default 保证不挂死。
+        // 没人拍板（没订阅 / 都返回 undefined / verdict 是 ask）：问人
+        await this.#askHuman(event, config, key, denials)
+    }
+
+    // permissions ask 没人拍板时问人：卡片和权限请求合成同一个 PermissionRequest 事件（ask.ts 契约），
+    // 超时 / default 兜底按 permissions 配置（config.askTimeout / askDefault），不永久挂死。
+    async #askHuman(event: ToolApproveEvent, config: PermissionsConfig, key: string, denials: string[]): Promise<void> {
         // default 恒有值，这条路径不会抛 AskTimeoutError；它只在 userland 直接调 ask() 没给 default 时出现（isAskTimeout 判）。
         const answer = await ask(`允许 ${event.toolName} 运行？`, AskDecisionSchema, {
-            options: ['once', 'always', 'reject'],
+            options: [...ASK_DECISIONS],                  // 候选项和 AskDecisionSchema 枚举同源（types.ts）
+            tool: event.toolName,                         // 载荷带工具名：matcher 订阅按它过滤卡片
             event: 'PermissionRequest',                   // 卡片和权限请求合成一个事件（ask.ts 契约）
             timeout: config.askTimeout ?? ASK_TIMEOUT_MS,
             default: config.askDefault ?? ASK_DEFAULT,
@@ -312,119 +398,49 @@ export class Agent implements AgentShape {
     }
 
     // 拒绝收尾三处共用：reason 交给 core（core 写拒绝结果给模型重写）、记进本次 run 的 denials
-    // （run 结束时若有 deny 抛 NonRetryable），再通知订阅方。PermissionDenied 是通知类事件：订阅方抛错被吞，不劫持本次 tool-approve 判定。
+    // （run 结束时若有 deny 抛 NonRetryable），再通知订阅方。
+    // PermissionDenied 是通知类事件：订阅方抛错由 bus.emit 通用路吞掉（when.ts），不劫持本次 tool-approve 判定。
     async #denyToolCall(event: ToolApproveEvent, denials: string[], reason: string): Promise<void> {
         event.deny(reason)
         denials.push(reason)
-        await this.emit('PermissionDenied', { tool: event.toolName }).catch(() => {})
+        await this.emit('PermissionDenied', { tool: event.toolName })
     }
 }
 
-/** agent(name)：builder 入口，index.ts 导出的就是它。 */
+/** agent(name)：builder 入口，src/index.ts 导出的就是它。 */
 export function agent(name: string): Agent {
     return new Agent({ name })
-}
-
-// ================= 工具转换：.use() 的东西 → agent-core Tool =================
-
-// spec.use 原样存着（纯数据），建 tools 时才展开：工具对象转 core Tool，组展开成名字，通配符串按名字过滤。
-function buildTools(spec: AgentSpec): CoreTool[] {
-    const definitions = new Map<string, ToolDefinition>()   // 名字 → 工具对象（.use() 传的真实实现）
-    const names: string[] = []                              // 组 / 裸名字展开出的工具名
-    const wildcards: string[] = []                          // 含 * ? 的串：按定义名过滤
-
-    const walk = (input: UseInput): void => {
-        if (typeof input === 'string') {                     // 组名 / 工具名 / 通配符串
-            if (input.includes('*') || input.includes('?')) wildcards.push(input)
-            else names.push(...groupNames(input))            // 已知组展开成成员名；其它当工具名（permissions.ts 单一来源）
-            return
-        }
-        if (Array.isArray(input)) {
-            const members = groupMembers(input)               // ['edit', {fileRegex}] 组选项形：展开成员名
-            if (members) { names.push(...members); return }
-            // Array.isArray 收不窄 GroupSpec（它也是数组），cast 到 UseInput[] 逐元素走
-            for (const item of input as UseInput[]) {
-                walk(item)                                       // 工具数组 / 嵌套组数组
-            }
-            return
-        }
-        definitions.set(input.name, input)                   // 工具对象
-    }
-
-    for (const input of spec.use ?? []) {
-        walk(input)
-    }
-
-    const tools: CoreTool[] = []
-    const seen = new Set<string>()
-    const add = (def: ToolDefinition): void => {
-        if (seen.has(def.name)) return                       // 重名跳过：先给的赢
-        seen.add(def.name)
-        tools.push(toCoreTool(def))
-    }
-    for (const def of definitions.values()) {
-        add(def)                                             // 真实实现优先
-    }
-    for (const name of names) {
-        if (!definitions.has(name)) add(placeholderTool(name))   // 只有名字没实现：占位，调用时报错说清怎么补
-    }
-    for (const pattern of wildcards) {                       // 通配符串：匹配到哪个定义名就加哪个
-        for (const [name, def] of definitions) {
-            if (matchWildcard(pattern, name)) add(def)
-        }
-    }
-    return tools
-}
-
-// zod parameters → agent-core Tool（JSONSchema7 draft-7）。run / timeout 原样带过去。
-function toCoreTool(def: ToolDefinition): CoreTool {
-    return {
-        name: def.name,
-        // core 的 verify 要求 description 非空字符串，空串的工具会被静默跳过；没给就给个兜底说明
-        description: def.description?.trim() || `${def.name}（没给描述）`,
-        // toolSchemaOf 出 draft-7 JSON Schema 的普通对象形；core 的 Tool.parameters 是它自己的 JSONSchema7 类型名，形状相同类型名不同
-        parameters: toolSchemaOf(def.name, def.parameters) as CoreTool['parameters'],
-        run: (args, context) => def.run(args, context),
-        timeout: def.timeout,                               // core 的 Tool.timeout 是可选键：没给就是 undefined，等于没给
-    }
-}
-
-// 组展开出的名字没有对应工具对象：占位一个。模型看得见、调得着，报错直接说怎么补实现。
-// parameters 给的是现成 JSON Schema（不是 zod）：toolSchemaOf 的第②步会原样用它。
-function placeholderTool(name: string): ToolDefinition {
-    return {
-        name,
-        description: `内置工具 ${name}（组只声明名字，实现由宿主提供）`,
-        parameters: { type: 'object', properties: {} },               // 现成 JSON Schema：ToolDefinition.parameters 直接收
-        run: () => { throw new Error(`工具 ${name} 没有实现：.use() 一个同名工具对象，或用 Agent.Tool.load 读工具文件`) },
-    }
 }
 
 // ================= tool-approve 取资源：history 回查 =================
 
 // tool-approve 事件不带工具输入，但审批发生时调用已写进 history（core 先 record 再 approve），按 toolCallId 倒序找回。
+// 倒序：approve 刚发生，调用就在 history 尾部附近，倒扫几步命中（正序要扫全段）。
 function resourcesOf(history: CoreMessage[], toolCallId: string): string[] {
     for (let index = history.length - 1; index >= 0; index--) {
         const message = history[index]
+        // 只有 assistant 消息可能带 tool-call 块：非 assistant 或 content 不是块数组，跳过
         if (message.role !== 'assistant' || !Array.isArray(message.content)) continue
         // assistant 的 content 是 core 的内容块数组（AssistantMessage 契约）：tool-call 块带 toolCallId / input
         for (const part of message.content) {
+            // 命中这次调用：input 里挖出全部字符串当资源串（stringsOf），直接返回
             if (part.type === 'tool-call' && part.toolCallId === toolCallId) return stringsOf(part.input)
         }
     }
+    // 倒序走完没找到：给空集，evaluate 拿 '*' 去撞规则
     return []
 }
 
 // 工具输入里的所有字符串都是可匹配资源（Bash 的 command、Read 的 path ...）；嵌套对象和数组也挖出来。
 function stringsOf(value: unknown, found: string[] = []): string[] {
-    if (typeof value === 'string') found.push(value)
+    if (typeof value === 'string') found.push(value)                    // 字符串：直接收进结果
     else if (Array.isArray(value)) {
         for (const item of value) {
-            stringsOf(item, found)
+            stringsOf(item, found)                                      // 数组：逐元素下钻，收集里面的字符串
         }
     } else if (isPlainObject(value)) {
         for (const item of Object.values(value)) {
-            stringsOf(item, found)
+            stringsOf(item, found)                                      // 对象：逐字段值下钻，收集里面的字符串
         }
     }
     return found
@@ -437,56 +453,6 @@ function stringsOf(value: unknown, found: string[] = []): string[] {
 function buildConfig(spec: AgentSpec): CoreConfig {
     if (!spec.model?.model) throw new Error(`agent ${spec.name} 没有设置 model：先 .model({ model: '...' })`)
     return { ...spec.model, system: assembleSystem(spec) } as CoreConfig
-}
-
-// system 组装：prompt 打底，memory 四段按给没给读文件拼在后面。memory 文件缺失不报错（可选）。
-function assembleSystem(spec: AgentSpec): string | undefined {
-    const system = spec.system
-    if (system === undefined) return undefined
-    if (typeof system === 'string') return system
-    const parts = [system.prompt]
-    const memory = system.memory
-    if (memory) {
-        const anchor = spec.workingDir ?? process.cwd()     // 相对路径 anchor 在 workingDir
-        if (memory.project) parts.push(section('项目记忆', readFile(memory.project, anchor)))
-        if (memory.user) parts.push(section('用户记忆', readFile(expandHome(memory.user))))
-        if (memory.rules) parts.push(section('规则', readRules(memory.rules, anchor)))
-        // memory.auto：auto memory 没有路径，SDK 不读，spec 透传给 userland
-    }
-    return parts.filter(Boolean).join('\n\n')
-}
-
-// 记忆分段拼装：有内容 → "## 标题\n内容" 一段；空内容 → 空串（assembleSystem 的 filter(Boolean) 滤掉，不留空段）。
-function section(label: string, content: string): string {
-    return content ? `## ${label}\n${content}` : ''
-}
-
-// 读一个记忆文件；不存在 / 读不了返回空串（记忆是可选的，别因为缺个 CLAUDE.md 就不开工）。
-function readFile(path: string, anchor?: string): string {
-    try { return readFileSync(anchor ? resolve(anchor, path) : path, 'utf8') } catch { return '' }
-}
-
-// 路径开头的 ~ 展开成家目录（~/.claude/CLAUDE.md → <家目录>/.claude/CLAUDE.md）；~/ 和 ~\ 两形都认（Windows 习惯写 ~\）。
-// 不带 ~ 的路径原样返回。
-function expandHome(path: string): string {
-    return path === '~' || path.startsWith('~/') || path.startsWith('~\\') ? join(homedir(), path.slice(1)) : path
-}
-
-// rules 是单层通配（'.claude/rules/*.md'）：目录部分字面、文件名部分通配；没通配符当单文件读。
-// ~ 展开两条分支都要做：~/rules/x.md 不展开会被 resolve 当相对路径拼在 anchor 后，内容静默空。
-function readRules(pattern: string, anchor: string): string {
-    const slash = pattern.lastIndexOf('/')
-    const file = slash < 0 ? pattern : pattern.slice(slash + 1)
-    if (!file.includes('*') && !file.includes('?')) return readFile(expandHome(pattern), anchor)   // 单文件：先展开 ~ 再读（展开后是绝对路径，readFile 的 resolve 原样认）
-    const dir = expandHome(slash < 0 ? '.' : pattern.slice(0, slash))                               // 通配：目录部分同样展开 ~，readdir / join 都用它
-    try {
-        return readdirSync(resolve(anchor, dir))
-            .filter(name => matchWildcard(file, name))
-            .sort()
-            .map(name => readFile(join(dir, name), anchor))
-            .filter(Boolean)
-            .join('\n\n')
-    } catch { return '' }   // 目录不存在 / 读不了：记忆是可选的，空串不停工
 }
 
 // agent-core send 只收字符串或内容块数组；其它结构（ADAS 传对象）序列化成 JSON 文本给模型。

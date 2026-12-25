@@ -9,12 +9,12 @@
    persist.set('Bash', { decision: 'always' })
 */
 
-import type { JsonStore } from 'agent-sdk'
+import type { JsonStoreWithDefault } from 'agent-sdk'
 
 export type Approval = { decision: 'once' | 'always' | 'reject' | 'reject-always'; reason?: string }
 
-export function approvalsFor(store: JsonStore<Record<string, Approval>>) {
-    const read = () => store.load() ?? {}
+export function approvalsFor(store: JsonStoreWithDefault<Record<string, Approval>>) {
+    const read = () => store.load()                                 // 第一参必须是给了 default 的 json store（session.ts 同一契约）：load() 必有值
     return {
         // 查一个工具的 durable 记录
         find(tool: string): Approval | undefined {
