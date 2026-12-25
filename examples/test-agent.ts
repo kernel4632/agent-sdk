@@ -23,6 +23,14 @@ const QUALITY = z.enum(['critical', 'high', 'medium', 'low', 'info'])
 // worker 数：spawn 数 = endShift 默认发数 = 这一个常量。单槽位模型机用 TEST_AGENT_WORKERS env 调低（如 =3）
 const WORKER_COUNT = Number(process.env.TEST_AGENT_WORKERS) > 0 ? Number(process.env.TEST_AGENT_WORKERS) : 8
 
+// ── 宿主观察钩子 ──
+// setObserver(fn)：fn(agentName, agent实例, event)——event 是 agent-core 流式事件
+//（text-delta / reasoning-delta / tool-call / tool-result 等），agent 实例带 history（完整对话历史，CoreMessage[]）。
+// tmp/webapp 经它把流式输出推给前端 + 取每个 agent 的历史；不设 = 无观察，零开销。
+export type AgentObserver = (agentName: string, agent: { history: unknown[] }, event: unknown) => void
+let observer: AgentObserver | undefined
+export function setObserver(fn: AgentObserver | undefined): void { observer = fn }
+
 // ── 路由工具族：graph / json / log 操作的薄包装（run 里直接写图：结构进 graph，传输走 queue）──
 // 工厂一次收五个 store：每个工具的 store 依赖在签名里一处看全；body 里一行解构拿全套。
 const graphTools = (
@@ -229,24 +237,24 @@ export const testAgent = flow('test-agent', async context => {
     // ── 闭环（句柄都收着，finally 统一取消：body 中途抛错也不留野订阅）──
     const wakes: { cancel(): void }[] = []
     // 图变更唤醒 planner
-    wakes.push(when(world, { debounce: 2000, initial: true, agent: planner, run: () => planner.run({ tick: Date.now() }) }))
+    wakes.push(when(world, { debounce: 2000, initial: true, agent: planner, run: () => planner.run({ tick: Date.now() }, { onEvent: e => observer?.('planner', planner, e) }) }))
     // done → reporter 是事件驱动链；演示 body 收尾前等它跑完（reporterRun），产出的报告才在返回值里看得见
     let reporterRun: Promise<unknown> | undefined
     wakes.push(when(done, { agent: reporter, run: async d => {
-        if (d) { reporterRun = reporter.run({ results: world.query({ node: 'result' }) }); await reporterRun }
+        if (d) { reporterRun = reporter.run({ results: world.query({ node: 'result' }) }, { onEvent: e => observer?.('reporter', reporter, e) }); await reporterRun }
     } }))
     // report 产出 → mainagent 呈给 operator：人在环路；演示等它跑完再收尾
     let mainagentRun: Promise<unknown> | undefined
-    wakes.push(when(report, { agent: mainagent, run: text => { mainagentRun = mainagent.run({ report: text }); return mainagentRun } }))
+    wakes.push(when(report, { agent: mainagent, run: text => { mainagentRun = mainagent.run({ report: text }, { onEvent: e => observer?.('mainagent', mainagent, e) }); return mainagentRun } }))
     // 新库存项 → verifier
     wakes.push(when<GraphChange>(inventory, {
         debounce: 5000,
         agent: verifier,
-        run: change => verifier.run({ newItemIds: (change.addedNodes ?? []).map(a => a.id) }),
+        run: change => verifier.run({ newItemIds: (change.addedNodes ?? []).map(a => a.id) }, { onEvent: e => observer?.('verifier', verifier, e) }),
     }))
 
     try {
-        await seeder.run({ target: input.target })                         // 先种子：库存 + goal + 工作链
+        await seeder.run({ target: input.target }, { onEvent: e => observer?.('seeder', seeder, e) })   // 先种子：库存 + goal + 工作链
         // worker 抢意图：take id（阻塞等）→ END 收工；执行失败重试 2 次，全失败记过程。
         // END 哨兵是阻塞 take 的收工信号：take 空队列会一直等，worker 没法靠"取到 undefined"退出，
         // 所以 planner 派完工要发 endShift（默认满编 WORKER_COUNT 个 END）。
@@ -254,7 +262,7 @@ export const testAgent = flow('test-agent', async context => {
             for (;;) {
                 const id = await frontier.take()
                 if (id === 'END') return
-                await repeat(() => worker.run({ intentId: id }), {
+                await repeat(() => worker.run({ intentId: id }, { onEvent: e => observer?.('worker', worker, e) }), {
                     times: 2,
                     fallback: error => activity.append({ kind: 'error', intentId: id, error: String(error) }),
                 })
@@ -264,7 +272,7 @@ export const testAgent = flow('test-agent', async context => {
 
         if (input.recheck) {
             for (const r of world.query({ node: 'result' })) {
-                await rechecker.run({ resultId: r.id })
+                await rechecker.run({ resultId: r.id }, { onEvent: e => observer?.('rechecker', rechecker, e) })
             }
         }
         await reporterRun   // 等 when(done) 链的 reporter 跑完；undefined = done 从没变真，不用等
