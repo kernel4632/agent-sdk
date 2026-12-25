@@ -3,6 +3,21 @@
   "version": "0.0.1",
   "description": "用 TS 组合任意 agent 结构的编排库：agent 是大脑，flow 是接线，store 是记忆，blueprint 是存档。",
   "license": "MIT",
+  "author": "kernel4632",
+  "keywords": [
+    "agent",
+    "ai-agents",
+    "multi-agent",
+    "orchestration",
+    "workflow",
+    "llm",
+    "typescript",
+    "blueprint"
+  ],
+  "homepage": "https://github.com/kernel4632/agent-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/kernel4632/agent-sdk/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kernel4632/agent-sdk.git"

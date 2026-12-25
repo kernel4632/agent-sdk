@@ -134,3 +134,7 @@ node --import ./scripts/ts-resolve.mjs scripts/run-examples.ts
 ## 设计文档
 
 `plan.md`——四层模型、API 全表、permissions 引擎、16 架构覆盖、产品实现（opencode / Roo Code / Claude Code）。
+
+## 许可证
+
+MIT © kernel4632
