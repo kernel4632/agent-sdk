@@ -2,7 +2,7 @@
  ARTEX — AI 自主渗透：双业务图（资产图 global 持久库存 + 探索图 task 攻击状态）+
  planner/worker 事件驱动闭环 + prove_goal + 漏洞归并 + 复测 + 人在环路。7 个 agent。
  闭环：goals 种子 → planner 读态势派意图（结构进 graph，id 走 frontier queue）→
- 8 个 worker take id 读图执行写回 → 图变更唤醒 planner → done → reporter 归并报告 → 可选复测。
+ 8 个 worker take id 读图执行写回 → 图变更唤醒 planner → done → reporter 归并报告 → mainagent 呈报告给 operator → 可选复测。
  take 是阻塞的（空队列等下一条），所以 planner 派完工要发 endShift：每个 worker 一个 END 哨兵收工。
  运行：scripts/run-examples.ts 统一跑（假服务按 system 提示词分派回复）；或设 SDK_* env 接真实模型。
 */
@@ -17,6 +17,9 @@ import { model, askTimeout } from './model.js'               // 共用模型配�
 
 const ASSET_TYPE = z.enum(['root_domain', 'subdomain', 'ip', 'service', 'app', 'endpoint'])
 const SEVERITY = z.enum(['critical', 'high', 'medium', 'low', 'info'])
+
+// worker 数：spawn 数 = endShift 默认发数 = 这一个常量。单槽位模型机用 ARTEX_WORKERS env 调低（如 =3），planner 不用数数
+const WORKER_COUNT = Number(process.env.ARTEX_WORKERS) > 0 ? Number(process.env.ARTEX_WORKERS) : 8
 
 // ── 路由工具族：graph / json / log 操作的薄包装（run 里直接写图：结构进 graph，传输走 queue）──
 // 工厂一次收五个 store：每个工具的 store 依赖在签名里一处看全；
@@ -42,13 +45,24 @@ const graphTools = (
             }
             return { ok: true }
         }),
-    endShift: tool('endShift', '通知所有 worker 收工：每个 worker 一个 END 哨兵（阻塞的 take 靠它醒）',
-        z.object({ workers: z.number() }),
-        ({ workers }) => { for (let i = 0; i < workers; i++) frontier.push('END'); return { ok: true } }),
+    endShift: tool('endShift', '通知所有 worker 收工：每个 worker 一个 END 哨兵（阻塞的 take 靠它醒）；workers 不给就发满编数',
+        z.object({ workers: z.number().optional() }),
+        ({ workers }) => {
+            const count = workers ?? WORKER_COUNT                   // 默认满编：planner 不用数数，发少了 worker 挂死在 take()
+            for (let i = 0; i < count; i++) frontier.push('END')
+            return { ok: true }
+        }),
     readyIntents: tool('readyIntents', 'prereq 全 done 的意图（排程取活入口）',
         z.object({}), () => world.ready('intent', { edge: 'prereq' })),
-    markGoalProven: tool('markGoalProven', '目标已证明：done = true，reporter 会被唤醒归并',
-        z.object({}), () => { done.save(true); return { ok: true } }),
+    seedGoal: tool('seedGoal', '种下目标：goal 节点进探索图（status open），markGoalProven 之后会把它翻成 proven',
+        z.object({ id: z.string(), description: z.string() }),
+        ({ id, description }) => { world.addNode('goal', { id, description, status: 'open' }); return { ok: true } }),
+    markGoalProven: tool('markGoalProven', '目标已证明：goal 节点翻 proven，done = true，reporter 会被唤醒归并',
+        z.object({}), () => {
+            for (const goal of world.query({ node: 'goal' })) world.updateNode('goal', goal.id, { status: 'proven' })
+            done.save(true)
+            return { ok: true }
+        }),
 
     // --- 写图族：资产 / 意图 / 事实 / 发现的读写、过程记录、归并、报告、复测结论 ---
     insertAsset: tool('insertAsset', '写一个资产进资产图',
@@ -82,7 +96,8 @@ const graphTools = (
     appendActivity: tool('appendActivity', '追加一条过程记录',
         z.object({ kind: z.string(), text: z.string() }),
         ({ kind, text }) => { activity.append({ kind, text }); return { ok: true } }),
-    mergeFindings: tool('mergeFindings', '按根因归并发现', z.object({}), () => world.query({ node: 'finding' })),
+    mergeFindings: tool('mergeFindings', '按根因归并发现，连同事实一起交给报告（facts 不再是只写不读的死数据）',
+        z.object({}), () => ({ findings: world.query({ node: 'finding' }), facts: world.query({ node: 'fact' }) })),
     generateReport: tool('generateReport', '写统一报告',
         z.object({ text: z.string() }),
         ({ text }) => { report.save(text); return { ok: true } }),
@@ -151,7 +166,7 @@ export const artex = flow('artex', async context => {
 
     // ── 路由工具族：graphTools 工厂一次产出全套（每个工具的 store 依赖见工厂签名）──
     const {
-        dispatchIntent, endShift, insertAsset, graphOverview, readyIntents, markGoalProven, readIntent,
+        dispatchIntent, endShift, insertAsset, graphOverview, readyIntents, seedGoal, markGoalProven, readIntent,
         updateIntentStatus, writeFact, recordFinding, appendActivity, mergeFindings, generateReport,
         confirmMerge, recordConclusion, taskStatus, requestDecision,
     } = graphTools(world, assets, frontier, activity, report, done)
@@ -162,14 +177,14 @@ export const artex = flow('artex', async context => {
     // ── 7 个 agent ──
     // ① goals：目标分解 + 种子攻击链（写资产图 + 探索图）
     const goals = agent('goals').model(model)
-        .system('Decompose target into scope. Populate asset graph. Seed attack chain.')
-        .use(insertAsset, dispatchIntent)
+        .system('Decompose target into scope. Populate asset graph. Seed the goal (seedGoal) and the attack chain.')
+        .use(insertAsset, dispatchIntent, seedGoal)
         .recall('none')
     // ② planner：读态势 → 挑能干的意图 → 派活 → 判 prove_goal
     const planner = agent('planner').model(model)
         .system('Read the graph (graphOverview/subgraph). Dispatch only intents whose prereqs are proven. '
             + 'Each wake is fresh; the graph is your only memory. '
-            + 'When every intent is done or skipped and no new work remains, call endShift with the worker count, then markGoalProven. '
+            + 'When every intent is done or skipped and no new work remains, call endShift (workers optional—defaults to the full crew), then markGoalProven. '
             + 'Do not dispatch the same work twice; workers block on take() until an END sentinel arrives—endShift is what lets them exit, so do not leave the crew hanging.')
         .use(graphOverview, readyIntents, dispatchIntent, endShift, updateIntentStatus, markGoalProven)
         .recall('none')
@@ -207,7 +222,7 @@ export const artex = flow('artex', async context => {
         .recall('none')
     // ⑦ mainagent：人在环路
     const mainagent = agent('mainagent').model(model)
-        .system('Talk to operator. Answer questions, show progress, request decisions.')
+        .system('Talk to operator. The report is in your run input—present it: summarize, answer questions, request a decision (retest?) via requestDecision.')
         .use(taskStatus, graphOverview, requestDecision)
         .recall('far')
 
@@ -220,6 +235,9 @@ export const artex = flow('artex', async context => {
     wakes.push(when(done, { agent: reporter, run: async d => {
         if (d) { reporterRun = reporter.run({ findings: world.query({ node: 'finding' }) }); await reporterRun }
     } }))
+    // report 产出 → mainagent 呈给 operator：人在环路活过来（之前是建了从没 run 的幽灵 agent，连 IR 都进不了）；演示等它跑完再收尾
+    let mainagentRun: Promise<unknown> | undefined
+    wakes.push(when(report, { agent: mainagent, run: text => { mainagentRun = mainagent.run({ report: text }); return mainagentRun } }))
     // 新资产 → enrich
     wakes.push(when<GraphChange>(assets, {
         debounce: 5000,
@@ -232,7 +250,7 @@ export const artex = flow('artex', async context => {
         // 8 worker 抢意图：take id（阻塞等）→ END 收工；执行失败重试 2 次，全失败记过程。
         // END 哨兵是阻塞 take 的收工信号：take 空队列会一直等，worker 没法靠"取到 undefined"退出，
         // 所以 planner 派完工要发 endShift，每个 worker 一个 END（测试见 store.test 的"END 哨兵唤醒所有阻塞 worker"）。
-        const workers = spawn(8, async () => {
+        const workers = spawn(WORKER_COUNT, async () => {
             for (;;) {
                 const id = await frontier.take()
                 if (id === 'END') return
@@ -241,7 +259,7 @@ export const artex = flow('artex', async context => {
                     fallback: error => activity.append({ kind: 'error', intentId: id, error: String(error) }),
                 })
             }
-        }, { limit: 8 })
+        }, { limit: WORKER_COUNT })
         await Promise.all(workers.map(w => w.promise))
 
         if (input.retest) {
@@ -250,6 +268,7 @@ export const artex = flow('artex', async context => {
             }
         }
         await reporterRun   // 等 when(done) 链的 reporter 跑完；undefined = done 从没变真，不用等
+        await mainagentRun  // 等 when(report) 链的 mainagent 呈完报告；undefined = report 从没产出
         return {
             done: done.load(), report: report.load(),
             assets: assets.snapshot(), world: world.snapshot(), activity: activity.snapshot().length,
@@ -288,7 +307,7 @@ export const reply = (system: string) => {
             { id: 'i2', description: 'brute ssh', chainStep: 2, targets: ['web1'], prereqs: ['i1'] },
         ] } }] }
         if (plannerCalls === 2) return { calls: [
-            { name: 'endShift', input: { workers: 8 } },
+            { name: 'endShift', input: {} },                        // workers 不给 = 默认满编（WORKER_COUNT），假模型不用跟着 env 变
             { name: 'markGoalProven', input: {} },
         ] }
         return { text: 'ok' }
