@@ -11,7 +11,8 @@ import { agent, flow, store, when, spawn, repeat, ask } from '@kernel4632/agent-
 import type { GraphChange, GraphStore, JsonStore, LogStore, QueueStore } from '@kernel4632/agent-sdk'   // 图变更载荷类型（when<GraphChange> 收窄 addedNodes）+ store 句柄类型（graphTools 工厂参数）
 import { z } from 'zod'                                      // store schema / 工具 parameters
 import { tool } from './userland/tool.js'                    // userland 工具薄包装（显式泛型保 run 参数推导）
-import { sandboxedBash } from './userland/os-sandbox.js'     // userland 沙箱 bash 工具
+import { sandboxedBash } from './userland/os-sandbox.js'     // userland 沙箱 bash 工具（retester 用）
+import { mcpClient } from './mcp/client.js'                   // MCP client：起临时 base-tool 服务，12 个基础工具转成 ToolDefinition[]
 import { model, askTimeout } from './model.js'               // 共用模型配置 + ask 等人超时
 
 const ASSET_TYPE = z.enum(['root_domain', 'subdomain', 'ip', 'service', 'app', 'endpoint'])
@@ -155,6 +156,9 @@ export const artex = flow('artex', async context => {
         confirmMerge, recordConclusion, taskStatus, requestDecision,
     } = graphTools(world, assets, frontier, activity, report, done)
 
+    // ── 临时 MCP 服务：base-tool 的 12 个基础工具（bash / read / write / edit / grep 等），finally 里 close() ──
+    const mcp = await mcpClient()
+
     // ── 7 个 agent ──
     // ① goals：目标分解 + 种子攻击链（写资产图 + 探索图）
     const goals = agent('goals').model(model)
@@ -172,7 +176,7 @@ export const artex = flow('artex', async context => {
         .system("Execute this intent. Read its targets from the graph. Use real tools. "
             + 'Write back every fact, asset, finding. Append your trace to activity. '
             + "Search other workers' traces before duplicating.")
-        .use(readIntent, sandboxedBash(), writeFact, recordFinding, appendActivity, updateIntentStatus)
+        .use(readIntent, ...mcp.tools, writeFact, recordFinding, appendActivity, updateIntentStatus)
         .recall('none')
         .permissions({
             order: 'last-wins',
@@ -185,7 +189,7 @@ export const artex = flow('artex', async context => {
     // ④ enrich：DNS / HTTP 异步补全，写回资产图
     const enrich = agent('enrich').model(model)
         .system('For each new asset, resolve DNS, fingerprint HTTP, probe services. Write back enriched records to the graph.')
-        .use(insertAsset)
+        .use(insertAsset, ...mcp.tools)
         .recall('none')
     // ⑤ reporter：漏洞归并 + 统一报告
     const reporter = agent('reporter').model(model)
@@ -247,6 +251,7 @@ export const artex = flow('artex', async context => {
             assets: assets.snapshot(), world: world.snapshot(), activity: activity.snapshot().length,
         }
     } finally {
+        mcp.close()                                          // 杀掉临时 MCP 服务：不留野进程
         for (const w of wakes) w.cancel()
     }
 })

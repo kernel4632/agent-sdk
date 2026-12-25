@@ -67,6 +67,9 @@ examples/
   chat.ts pipeline.ts parallel.ts artex.ts adas.ts voyager.ts smallville.ts evolve.ts opencode.ts roo-code.ts claude-code.ts model.ts
   model.ts              示例共用的模型配置 + ask 超时（SDK_MODEL / SDK_BASE_URL / SDK_API_KEY / SDK_ASK_TIMEOUT 四个 env；run-examples 指本地假服务）
   userland/             宿主项目自己组装的示范，不属于 SDK 公共 API（approvals / scanner / tasks / teams / checkpoint / os-sandbox / session / route / tool）
+  mcp/                  MCP 临时服务示范：base-tool/ 放 12 个基础工具（bash / date / read / write / edit / mkdir / rm / cp / ls / glob / grep / fetch），
+                        server.ts 是 stdio JSON-RPC 服务（zod parameters 上线转 draft-7，调用时 zod 校验），
+                        client.ts spawn 服务 + 握手 + tools/list，转成 ToolDefinition[]（parameters 是现成 JSON Schema，直接收）；artex 的 worker / enrich 已接入
 ```
 
 八个主体平铺在 src/，按调用者看到的名字命名，不建内部层级。共享类型只进 types.ts，通用小工具只进 utils/。

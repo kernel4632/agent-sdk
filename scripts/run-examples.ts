@@ -28,7 +28,7 @@ const build = spawnSync(process.execPath, [join(root, 'scripts', 'build.ts')], {
 if (build.status !== 0) process.exit(build.status ?? 1)
 
 // --- 2. roo 的 checkpoint 要 git 仓库：建一个临时仓库当 workdir ---
-const workdir = mkdtempSync(join(tmpdir(), '@kernel4632/agent-sdk-examples-'))
+const workdir = mkdtempSync(join(tmpdir(), 'kernel4632-agent-sdk-examples-'))   // 前缀不能带斜杠：mkdtemp 会把 @kernel4632 当目录层级，Temp 下没有就 ENOENT
 execFileSync('git', ['init', '--quiet', workdir])
 execFileSync('git', ['-C', workdir, 'config', 'user.email', 'examples@kernel4632.agent-sdk.test'])
 execFileSync('git', ['-C', workdir, 'config', 'user.name', 'examples'])
