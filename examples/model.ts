@@ -26,6 +26,14 @@ export const model: ModelConfig = {
     baseURL: process.env.SDK_BASE_URL || 'https://your-relay.example.com/v1',
     apiKey: process.env.SDK_API_KEY || 'sk-set-me',
     protocol: protocol as ModelProtocol,   // 上面入口已对枚举校验过，cast 不会放行垃圾值
+    // agent-core 默认 maxContextTokens=128K、到 80% 就压缩历史（跟模型真实窗口无关）。
+    // 不显式告诉它窗口大小，长任务的 worker 几十步就被压缩、丢意图锚点。
+    // SDK_CONTEXT_TOKENS 覆盖；默认 1M（relay meta 实报 n_ctx=1048576）。
+    maxContextTokens: Number(process.env.SDK_CONTEXT_TOKENS) > 0 ? Number(process.env.SDK_CONTEXT_TOKENS) : 1_000_000,
+    // 工具输出上限：不设防的话 worker 一条 dir /s 全量列表就能灌几 MB 进上下文，压缩来得比干活快
+    maxToolOutput: 50_000,
+    // 单次输出上限：relay 默认不明，reasoning 模型显式给足，避免长回复被截断
+    request: { maxTokens: 32_000 },
 }
 
 // ask 等人的超时（ms）：run-examples 把 SDK_ASK_TIMEOUT 设成短值（演示不等真人），真实跑默认 60s。

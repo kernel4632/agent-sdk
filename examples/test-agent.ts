@@ -186,7 +186,8 @@ export const testAgent = flow('test-agent', async context => {
     // ── 7 个 agent ──
     // ① seeder：任务分解 + 种子库存 / goal / 工作链
     const seeder = agent('seeder').model(model)
-        .system('Decompose the task into scope. Populate the inventory graph with items the task touches. Seed the goal (seedGoal) and the work chain (dispatchIntent).')
+        .system('Decompose the task into scope. Populate the inventory graph with items the task touches. Seed the goal (seedGoal) and the work chain (dispatchIntent). '
+            + 'The task text is the ONLY source of work items: do not invent organizations, rosters, headcounts, OKRs, meetings or offices unless the task names them.')
         .use(insertItem, dispatchIntent, seedGoal)
         .recall('none')
     // ② planner：读态势 → 挑能干的意图 → 派活 → 判 goal proven
@@ -194,14 +195,19 @@ export const testAgent = flow('test-agent', async context => {
         .system('Read the TASK graph (graphOverview/subgraph). Dispatch only task intents whose prereqs are done. '
             + 'Each wake is fresh; the graph is your only memory. '
             + 'When every intent is done or skipped and no new work remains, call endShift (workers optional—defaults to the full crew), then markGoalProven. '
-            + 'Do not dispatch the same work twice; workers block on take() until an END sentinel arrives—endShift is what lets them exit, so do not leave the crew hanging.')
+            + 'Do not dispatch the same work twice; workers block on take() until an END sentinel arrives—endShift is what lets them exit, so do not leave the crew hanging. '
+            + 'Intents must be concrete deliverables named in the task text (the files, pages, docs it asks for). '
+            + 'No side quests: no extra documents, spreadsheets, rosters, meetings or reports unless the task names them.')
         .use(graphOverview, readyIntents, dispatchIntent, endShift, updateIntentStatus, markGoalProven)
         .recall('none')
     // ③ worker：领意图 → 读图拿 targets → 真实执行 → fact/result 写回图 → 留过程
     const worker = agent('worker').model(model)
         .system("Execute this TASK intent. Read its targets from the inventory. Use real tools. "
             + 'Write back every fact, inventory item, and result. Append your trace to activity. '
-            + "Search other workers' traces before duplicating.")
+            + "Search other workers' traces before duplicating. "
+            + 'Execute the intent literally: one intent = its named deliverable and nothing else. '
+            + 'No side quests: no extra files, documents, spreadsheets or rosters beyond what the intent names. '
+            + 'To understand existing code, read files with read/ls/glob. Never run example suites, test runners or builds unless the intent explicitly asks for it — they are long commands that stall the tool server.')
         .use(readIntent, ...mcp.tools, writeFact, recordResult, appendActivity, updateIntentStatus)
         .recall('none')
         .permissions({
@@ -215,7 +221,8 @@ export const testAgent = flow('test-agent', async context => {
     // ④ verifier：新库存项检查，写验证事实回图
     const verifier = agent('verifier').model(model)
         .system('For each new inventory item, inspect it: read the file, check it matches the intent that produced it, record its state. Write back verification facts. '
-            + 'Never re-insert an item already in the inventory; if inspection yields nothing new, insert nothing.')
+            + 'Never re-insert an item already in the inventory; if inspection yields nothing new, insert nothing. '
+            + 'Verify only the deliverables named by the intent (the files/output paths in the inventory targets). Do not inspect run state files or write inspection scripts.')
         .use(insertItem, ...mcp.tools)
         .recall('none')
     // ⑤ reporter：结果归并 + 统一报告

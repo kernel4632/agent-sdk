@@ -17,6 +17,8 @@ import type { ToolDefinition } from '@kernel4632/agent-sdk'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))          // 项目根（examples/mcp/ 的上上级）
 const REQUEST_TIMEOUT = 15_000
+// bash 自己允许跑 120 秒，客户端超时必须比它长，否则长命令必然被客户端提前判死
+const TOOL_TIMEOUTS: Record<string, number> = { bash: 130_000 }
 
 interface McpTool { name: string; description?: string; inputSchema: Record<string, unknown> }
 interface RpcReply { result?: unknown; error?: { message: string } }
@@ -53,13 +55,13 @@ export async function mcpClient(serverPath = join(root, 'examples', 'mcp', 'serv
         }
     })
 
-    const request = (method: string, params?: unknown): Promise<RpcReply> => new Promise((resolve, reject) => {
+    const request = (method: string, params?: unknown, timeoutMs = REQUEST_TIMEOUT): Promise<RpcReply> => new Promise((resolve, reject) => {
         const id = nextId++
         pending.set(id, resolve)
         child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
         setTimeout(() => {
-            if (pending.delete(id)) reject(new Error(`MCP ${method} 超时（${REQUEST_TIMEOUT / 1000}s）`))
-        }, REQUEST_TIMEOUT)
+            if (pending.delete(id)) reject(new Error(`MCP ${method} 超时（${timeoutMs / 1000}s）`))
+        }, timeoutMs)
     })
     const notify = (method: string): void => {
         child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method }) + '\n')
@@ -81,7 +83,7 @@ export async function mcpClient(serverPath = join(root, 'examples', 'mcp', 'serv
         description: tool.description,
         parameters: tool.inputSchema,                        // 现成 JSON Schema：ToolDefinition.parameters 直接收
         run: async (args: unknown) => {
-            const call = await request('tools/call', { name: tool.name, arguments: args })
+            const call = await request('tools/call', { name: tool.name, arguments: args }, TOOL_TIMEOUTS[tool.name])
             if (call.error) throw new Error(`MCP ${tool.name} 失败：${call.error.message}`)
             const result = call.result as { content?: { type: string; text: string }[]; isError?: boolean }
             const text = result.content?.find(part => part.type === 'text')?.text ?? ''

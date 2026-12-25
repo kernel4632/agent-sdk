@@ -8,10 +8,11 @@ import { globSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { defineTool } from './define.js'
+import { resolveInJail, SANDBOX_ROOT } from './jail.js'
 
-export const glob = defineTool('glob', '按通配符找文件（如 **/*.ts、**/*.html），返回相对路径列表',
+export const glob = defineTool('glob', '按通配符找文件（如 **/*.ts、**/*.html），返回相对路径列表。cwd 限沙箱内',
     z.object({ pattern: z.string(), cwd: z.string().optional() }),
-    ({ pattern, cwd }) => ({ matches: globSync(pattern, { cwd: cwd ?? process.cwd() }) }))
+    ({ pattern, cwd }) => ({ matches: globSync(pattern, { cwd: resolveInJail(cwd ?? '.') }) }))
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist'])
 const MAX_GREP_FILE = 1_000_000
@@ -21,7 +22,7 @@ export const grep = defineTool('grep', '按正则搜文件内容，返回 文件
     z.object({ pattern: z.string(), path: z.string().optional(), include: z.string().optional() }),
     ({ pattern, path, include }) => {
         const re = new RegExp(pattern)
-        const root = path ?? process.cwd()
+        const root = resolveInJail(path ?? '.')
         const isDir = statSync(root).isDirectory()
         const files = isDir ? globSync(include ?? '**/*', { cwd: root }) : ['']
         const hits: string[] = []
