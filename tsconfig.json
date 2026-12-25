@@ -1,0 +1,19 @@
+{
+    "//": "开发用配置：只检查不产出。npm run typecheck 走这份。tests/examples/scripts 也纳入检查，各主体写完即被验证。types 显式列 node：TS7 起不再自动收录 @types。",
+    "compilerOptions": {
+        "target": "ES2022",
+        "lib": ["ES2022"],
+        "types": ["node"],
+        "module": "NodeNext",
+        "moduleResolution": "NodeNext",
+        "strict": true,
+        "verbatimModuleSyntax": true,
+        "esModuleInterop": true,
+        "forceConsistentCasingInFileNames": true,
+        "allowImportingTsExtensions": true,
+        "skipLibCheck": true,
+        "noEmit": true,
+        "paths": { "agent-sdk": ["./index.ts"] }
+    },
+    "include": ["index.ts", "src", "tests", "examples", "scripts"]
+}
