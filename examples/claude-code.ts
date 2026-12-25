@@ -7,8 +7,8 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_* env 接真实模型。
 */
 
-import { flow, store, when, repeat, ask, Agent } from 'agent-sdk'   // flow 编排、queue/json store、事件订阅、消息循环、审批问人、Agent.from
-import type { AgentSpec } from 'agent-sdk'                           // mainSpec 纯数据类型
+import { flow, store, when, repeat, ask, Agent } from '@kernel4632/agent-sdk'   // flow 编排、queue/json store、事件订阅、消息循环、审批问人、Agent.from
+import type { AgentSpec } from '@kernel4632/agent-sdk'                           // mainSpec 纯数据类型
 import { z } from 'zod'                                              // 工具 parameters
 import { scan } from './userland/scanner.js'                         // userland bash 拆子命令扫描器
 import { taskTools } from './userland/tasks.js'                      // userland 任务工具族（TaskCreate/Get/List/Update）

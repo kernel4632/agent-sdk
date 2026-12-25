@@ -1,5 +1,5 @@
 /*
- agent-sdk 构建：tsc 产出 dist/（js + d.ts + map），然后对产物自检——
+ @kernel4632/agent-sdk 构建：tsc 产出 dist/（js + d.ts + map），然后对产物自检——
  导入 dist/index.js，跑一条真 flow（store + agent + 本地假 HTTP 模型服务），产物能用才算成功。
  调用：node scripts/build.ts（npm run build 走它）。
 */
@@ -9,7 +9,7 @@ import { createServer } from 'node:http'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-// FlowContext 从源码进口（type-only，运行时被剥掉）：全新 clone 没有 dist，'agent-sdk' 指到 dist 解析不到——鸡生蛋在这断
+// FlowContext 从源码进口（type-only，运行时被剥掉）：全新 clone 没有 dist，'@kernel4632/agent-sdk' 指到 dist 解析不到——鸡生蛋在这断
 import type { FlowContext } from '../src/index.ts'
 // 验收契约单一登记处（tests/index.test.ts 用同一份）；.ts 说明符是 node 原生跑脚本的约定
 import { EXPECTED_EXPORTS } from './expected-exports.ts'

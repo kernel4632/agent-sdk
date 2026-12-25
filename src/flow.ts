@@ -3,7 +3,7 @@
  结构（节点 + 边 + store + agent spec）进蓝图，原生 JS（let / for 静态展开 / Promise.all / Math.random）留在 runtime。
 
  调用示例：
-   import { flow, store, agent, when } from 'agent-sdk'
+   import { flow, store, agent, when } from '@kernel4632/agent-sdk'
    const greet = flow('greet', async context => {
      const trace = store.log('trace', { scope: 'task' })
      const writer = agent('writer').model({ model: 'claude-sonnet-4-5' })

@@ -1,10 +1,10 @@
-# agent-sdk 设计
+# @kernel4632/@kernel4632/agent-sdk 设计
 
 ## 一句话
 
-**agent-sdk**：用 TS 组合任意 agent 结构的编排库。一个 Blueprint 同时是运行时结构、块编辑器数据、可序列化 JSON。
+**@kernel4632/agent-sdk**：用 TS 组合任意 agent 结构的编排库。一个 Blueprint 同时是运行时结构、块编辑器数据、可序列化 JSON。
 
-和 agent-core 配对：agent-core 是底层引擎，管单次模型调用 + send() 全循环；agent-sdk 是上层开发套件，管组合多 agent 软件。
+和 agent-core 配对：agent-core 是底层引擎，管单次模型调用 + send() 全循环；@kernel4632/agent-sdk 是上层开发套件，管组合多 agent 软件。
 
 ## 四层心智模型
 
@@ -31,7 +31,7 @@
 | `blueprint` | 可序列化 + 可视化 + 可执行三合一 | 蓝图 |
 
 ```ts
-import { agent, flow, store, when, spawn, repeat, ask, blueprint } from 'agent-sdk'
+import { agent, flow, store, when, spawn, repeat, ask, blueprint } from '@kernel4632/agent-sdk'
 ```
 
 `store` 是全项目唯一和 HOP 第 9 条避开列表打架的名字，保留不改：它是 agent 编排生态里「共享黑板 / 记忆」的标准词（LangGraph 的 store 同叫），这里它就是记忆主体本身（四层模型的「记忆」层）——同类库标准说法，直接用。
@@ -301,7 +301,7 @@ const search = tool('search', '搜索网页', z.object({ q: z.string() }), ({ q 
 ## 核心语义
 
 1. **`.run()` = send() 薄包装。** agent-core `send()` 原生跑 think→tool→observe 全循环（直到模型停调工具或 `stop()`），
-   Config 的 loop / compact / retry 原样生效，不用手动重应用。agent-sdk 在 send() 之上加三件事：
+   Config 的 loop / compact / retry 原样生效，不用手动重应用。@kernel4632/agent-sdk 在 send() 之上加三件事：
    permissions 引擎接 `tool-approve` 事件拦截工具调用、onEvent 流式透传、Stop / StopFailure 事件触发。
 
 2. **没有 SDK 级中途闸。** 无步数限制：干完（模型停调工具）或杀（`stop()`）。无预算闸：跑飞烧钱 userland 兜底——包一层 send()，看 `Answer.usage`，超了手动 `stop()`。中途停了 history 半拉子，恢复极难，所以不设闸。模型本身不知道自己有多少次数限制，他只知道自己要努力完成目标。
@@ -329,8 +329,8 @@ recordConclusion，mainagent 的 taskStatus / showGraph / requestDecision。
 **完整可运行版（全部工具定义好、END 哨兵收工、run-examples 真跑）在 examples/artex.ts。**
 
 ```ts
-import { agent, flow, store, when, spawn, repeat, ask } from 'agent-sdk'
-import type { GraphChange } from 'agent-sdk'
+import { agent, flow, store, when, spawn, repeat, ask } from '@kernel4632/agent-sdk'
+import type { GraphChange } from '@kernel4632/agent-sdk'
 import { z } from 'zod'
 
 export const artex = flow('artex', async context => {
@@ -534,8 +534,8 @@ export const operator = flow('operator', async () => {
 Meta Agent Search：meta agent 写候选 agent 蓝图（JSON）→ 两轮反思 → 验证集评估 → 错误修复最多 5 轮 → 归档 → archive 条件化下一轮。
 
 ```ts
-import { agent, flow, store, repeat, blueprint } from 'agent-sdk'
-import type { Answer } from 'agent-sdk'
+import { agent, flow, store, repeat, blueprint } from '@kernel4632/agent-sdk'
+import type { Answer } from '@kernel4632/agent-sdk'
 import { z } from 'zod'
 
 const Spec = z.json()
@@ -894,7 +894,7 @@ export default flow('claude-code', async context => {
 6. **src/when.ts + src/ask.ts**：实现事件订阅和人在环路。
 7. **src/flow.ts**：实现 flow()、FlowContext 和记录模式编译。
 8. **src/blueprint.ts**：实现 run / serialize / deserialize / toGraph；依赖已经稳定的 AgentSpec、Store 声明和 Flow 节点。
-9. **src/index.ts**：八个公共导出集中出口，调用者只使用 `import { ... } from 'agent-sdk'`（构建 rootDir 是 src，dist/index.js 就是它的编译产物，没有根转手文件）。
+9. **src/index.ts**：八个公共导出集中出口，调用者只使用 `import { ... } from '@kernel4632/agent-sdk'`（构建 rootDir 是 src，dist/index.js 就是它的编译产物，没有根转手文件）。
 10. **tests/**：按公共主体逐个验证，permissions 单独覆盖。
 11. **examples/**：chat → pipeline → parallel → artex → adas → voyager → smallville → evolve → opencode → roo-code → claude-code。`examples/userland/` 只做宿主组装示范，不进入 SDK 导出。
 
@@ -912,7 +912,7 @@ export default flow('claude-code', async context => {
 
 ## 设计来源（参考链接）
 
-实现细节看仓库，本 plan 只讲 agent-sdk 自己的设计。
+实现细节看仓库，本 plan 只讲 @kernel4632/agent-sdk 自己的设计。
 
 ### 编排语言 / agent 运行时
 

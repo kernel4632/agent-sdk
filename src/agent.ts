@@ -4,7 +4,7 @@
  .use() 条目 → core Tool 转换住在 src/tools.ts，这里只做接线。
 
  调用示例：
-   import { agent, Agent } from 'agent-sdk'
+   import { agent, Agent } from '@kernel4632/agent-sdk'
    import { z } from 'zod'
 
    const searchTool = {                                            // 工具对象（.use() 收的形状）：zod parameters + run 实现

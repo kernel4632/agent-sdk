@@ -6,7 +6,7 @@
  schema / default / embedder / metric 是每次工厂调用的闭包参数，互不影响——校验和变换走正在写的那个句柄。
 
  调用示例：
-   import { store } from 'agent-sdk'
+   import { store } from '@kernel4632/agent-sdk'
    import { z } from 'zod'
 
    const done = store.json('done', { scope: 'task', default: false })   // 覆写快照：状态位、产物、配置

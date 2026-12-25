@@ -1,5 +1,5 @@
 {
-  "name": "agent-sdk",
+  "name": "@kernel4632/agent-sdk",
   "version": "0.0.1",
   "description": "用 TS 组合任意 agent 结构的编排库：agent 是大脑，flow 是接线，store 是记忆，blueprint 是存档。",
   "license": "MIT",

@@ -9,8 +9,8 @@
     await ask(question, schema, { timeout: askTimeout, default: ... })
 */
 
-import { MODEL_PROTOCOLS } from 'agent-sdk'                     // 协议枚举全集（运行时 const，types.ts 单一来源）：SDK_PROTOCOL 入口校验靠它
-import type { ModelConfig, ModelProtocol } from 'agent-sdk'     // 模型配置类型 / 协议枚举类型
+import { MODEL_PROTOCOLS } from '@kernel4632/agent-sdk'                     // 协议枚举全集（运行时 const，types.ts 单一来源）：SDK_PROTOCOL 入口校验靠它
+import type { ModelConfig, ModelProtocol } from '@kernel4632/agent-sdk'     // 模型配置类型 / 协议枚举类型
 
 // SDK_PROTOCOL 入口对着枚举校验：拼错（如 chat2）以前裸 as 直通，要等 agent-core 发请求才炸，
 // 且报错不点名 SDK_PROTOCOL——错离现场远。入口校验后坏 env 值当场报，带原值和可用全集。

@@ -4,7 +4,7 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_BASE_URL / SDK_API_KEY / SDK_MODEL 后直接跑。
 */
 
-import { agent, flow } from 'agent-sdk'                      // SDK 两个主体：建 agent、flow 编排
+import { agent, flow } from '@kernel4632/agent-sdk'                      // SDK 两个主体：建 agent、flow 编排
 import { model } from './model.js'                           // 共用模型配置（env 指模型服务）
 
 export const pipeline = flow('pipeline', async context => {

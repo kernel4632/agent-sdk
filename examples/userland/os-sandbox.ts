@@ -10,7 +10,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { z } from 'zod'
-import type { ToolDefinition } from 'agent-sdk'
+import type { ToolDefinition } from '@kernel4632/agent-sdk'
 import { tool } from './tool.js'
 
 export type SandboxConfig = { writable?: string[]; network?: boolean; timeout?: number }

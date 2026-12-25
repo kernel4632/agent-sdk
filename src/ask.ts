@@ -2,7 +2,7 @@
  ask——人在环路：暂停执行等人回答，zod 校验通过后继续。timeout 到了用 default，不挂死。
 
  调用示例：
-   import { ask } from 'agent-sdk'
+   import { ask } from '@kernel4632/agent-sdk'
    import { z } from 'zod'                            // schema 用 zod 写（ask 本体只用 parse 方法，见下方跨文件契约）
    const { choice } = await ask('允许 Bash？', z.object({ choice: z.enum(['once', 'always', 'reject', 'reject-always']) }), {
      options: ['once', 'always', 'reject', 'reject-always'],   // 确认卡片候选项，UI 渲染成按钮（和 schema enum 对齐：枚举外的回答过不了校验）

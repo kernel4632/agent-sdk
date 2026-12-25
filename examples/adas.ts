@@ -5,8 +5,8 @@
  运行：scripts/run-examples.ts 统一跑（假服务对 meta / reflect / repair 回一份候选蓝图 JSON）；或设 SDK_* env 接真实模型。
 */
 
-import { agent, flow, store, repeat, blueprint, IR_VERSION, integerAtLeast } from 'agent-sdk'   // 建 agent、flow、log/json store、修复重试、蓝图反序列化、IR 版本号、入参整数边界检查
-import type { Answer } from 'agent-sdk'                       // run 返回的 Answer 类型（评分取 steps）
+import { agent, flow, store, repeat, blueprint, IR_VERSION, integerAtLeast } from '@kernel4632/agent-sdk'   // 建 agent、flow、log/json store、修复重试、蓝图反序列化、IR 版本号、入参整数边界检查
+import type { Answer } from '@kernel4632/agent-sdk'                       // run 返回的 Answer 类型（评分取 steps）
 import { z } from 'zod'                                       // archive schema
 import { model } from './model.js'                            // 共用模型配置
 
@@ -72,7 +72,7 @@ export const adas = flow('adas', async context => {
 
 // --- run-examples 约定（见 scripts/run-examples.ts 文件头）：demo input + 假模型分派 ---
 // iterations >1 轮：外层 for 真迭代两轮
-export const demoInput = () => ({ domain: 'web', framework: 'agent-sdk', tasks: ['t1'], iterations: 2 })
+export const demoInput = () => ({ domain: 'web', framework: '@kernel4632/agent-sdk', tasks: ['t1'], iterations: 2 })
 
 // meta / reflect / repair 的回复：一份能 deserialize + run 的候选蓝图 JSON（baseURL 指向假服务，蓝图里的 worker 真跑）
 const candidateBlueprint = (baseURL: string) => JSON.stringify({

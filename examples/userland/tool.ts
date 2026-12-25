@@ -8,7 +8,7 @@
 */
 
 import type { z } from 'zod'
-import type { ToolDefinition } from 'agent-sdk'
+import type { ToolDefinition } from '@kernel4632/agent-sdk'
 
 export function tool<P extends z.ZodType>(
     name: string,

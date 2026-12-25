@@ -13,7 +13,7 @@
         "allowImportingTsExtensions": true,
         "skipLibCheck": true,
         "noEmit": true,
-        "paths": { "agent-sdk": ["./src/index.ts"] }
+        "paths": { "@kernel4632/agent-sdk": ["./src/index.ts"] }
     },
     "include": ["src", "tests", "examples", "scripts"]
 }

@@ -5,7 +5,7 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_* env 接真实模型。
 */
 
-import { agent, flow, store, when, spawn } from 'agent-sdk'  // 建 agent、flow、log 记忆流、cron 反思节拍、spawn 城镇角色
+import { agent, flow, store, when, spawn } from '@kernel4632/agent-sdk'  // 建 agent、flow、log 记忆流、cron 反思节拍、spawn 城镇角色
 import { model } from './model.js'                           // 共用模型配置（env 指模型服务）
 
 export const smallville = flow('smallville', async context => {

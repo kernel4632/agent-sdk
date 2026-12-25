@@ -1,15 +1,15 @@
 /*
- agent-sdk 公共类型枢纽：八个公共主体（agent / flow / store / when / spawn / repeat / ask / blueprint）的共享类型都从这里进口。
+ @kernel4632/agent-sdk 公共类型枢纽：八个公共主体（agent / flow / store / when / spawn / repeat / ask / blueprint）的共享类型都从这里进口。
  说实话：types.ts 不是物理定义地——主体自己的类型就定义在主体文件里（IR 在 blueprint.ts、SpawnOpts 在 spawn.ts、
  StoreBackend 在 store.ts、StoreLike / WhenHandle / FilePayload 在 when.ts、FlowContext 在 flow.ts、
  Recorder 在 utils/recording.ts），
  types.ts 把它们转出口（export type ... from），加上自己定义的公共契约（AgentSpec / AgentContract / 四种 store / 权限 / 事件名）；
  Answer / RunEvent / AnswerUsage 是 agent-core 类型的别名（= CoreAnswer 等，core 加字段自动跟上）。
- 效果是调用方和主体文件都只认一个进口：`import type ... from './types.js'`（调用方从 'agent-sdk'）。
+ 效果是调用方和主体文件都只认一个进口：`import type ... from './types.js'`（调用方从 '@kernel4632/agent-sdk'）。
  新增共享类型：先定在用它最多的主体文件里，再在 types.ts 转出口；纯公共契约（谁都不专属的）直接定义在 types.ts。
 
  调用示例：
-   import type { AgentSpec, AgentContract, Answer, Handle, PermissionRule, GraphStore } from 'agent-sdk'
+   import type { AgentSpec, AgentContract, Answer, Handle, PermissionRule, GraphStore } from '@kernel4632/agent-sdk'
 
  里面有什么：
    agent 一侧   AgentSpec / AgentContract / ModelConfig / SystemSpec / ToolDefinition / RecallMode / Answer

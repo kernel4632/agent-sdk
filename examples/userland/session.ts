@@ -11,8 +11,8 @@
    manager.list()                                        // 所有 session 记录
 */
 
-import { Agent } from 'agent-sdk'
-import type { AgentSpec, JsonStoreWithDefault } from 'agent-sdk'
+import { Agent } from '@kernel4632/agent-sdk'
+import type { AgentSpec, JsonStoreWithDefault } from '@kernel4632/agent-sdk'
 
 export type SessionRecord = { id: string; history: unknown[]; updatedAt: number }
 

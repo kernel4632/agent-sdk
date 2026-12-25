@@ -6,7 +6,7 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_* env 接真实模型。
 */
 
-import { agent, flow, store, repeat, integerAtLeast } from 'agent-sdk'   // 建 agent、flow、log 种群库（sample 选择）、世代循环、入参整数边界检查
+import { agent, flow, store, repeat, integerAtLeast } from '@kernel4632/agent-sdk'   // 建 agent、flow、log 种群库（sample 选择）、世代循环、入参整数边界检查
 import { z } from 'zod'                                      // 种群 schema
 import { model } from './model.js'                           // 共用模型配置
 

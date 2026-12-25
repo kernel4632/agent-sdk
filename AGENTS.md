@@ -1,4 +1,4 @@
-# agent-sdk 项目规则
+# @kernel4632/agent-sdk 项目规则
 
 ## 结构
 

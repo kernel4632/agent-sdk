@@ -6,7 +6,7 @@
  OP_DEFS / 哨兵 / validateIR 还得各架转出口桥。九个 ---------- 分区块划清边界，这个长度的翻页成本比跨文件跳小。
 
  调用示例：
-   import { flow, blueprint, agent } from 'agent-sdk'
+   import { flow, blueprint, agent } from '@kernel4632/agent-sdk'
    const bp = flow('artex', async context => {
      const worker = agent('worker').model({ model: 'claude-sonnet-4-5' })   // 建 agent：.model() 必给
      return (await worker.run(context.input)).text                          // run 一轮全循环，取 Answer 的文本

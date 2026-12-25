@@ -9,7 +9,7 @@
    persist.set('Bash', { decision: 'always' })
 */
 
-import type { JsonStoreWithDefault } from 'agent-sdk'
+import type { JsonStoreWithDefault } from '@kernel4632/agent-sdk'
 
 export type Approval = { decision: 'once' | 'always' | 'reject' | 'reject-always'; reason?: string }
 

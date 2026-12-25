@@ -5,8 +5,8 @@
  运行：scripts/run-examples.ts 统一跑（会给 roo 建临时 git 仓库当 workdir）；或设 SDK_* env 接真实模型。
 */
 
-import { flow, store, when, spawn, repeat, Agent } from 'agent-sdk'   // flow 编排、json/queue store、AGENTS.md 重载、new_task boomerang、消息循环、Agent.from
-import type { AgentSpec } from 'agent-sdk'                            // mode spec 纯数据类型
+import { flow, store, when, spawn, repeat, Agent } from '@kernel4632/agent-sdk'   // flow 编排、json/queue store、AGENTS.md 重载、new_task boomerang、消息循环、Agent.from
+import type { AgentSpec } from '@kernel4632/agent-sdk'                            // mode spec 纯数据类型
 import { z } from 'zod'                                               // switch_mode / new_task parameters
 import { join } from 'node:path'                                      // 拼 AGENTS.md 路径
 import { checkpoint } from './userland/checkpoint.js'                 // userland 检查点（edit 前 git commit）

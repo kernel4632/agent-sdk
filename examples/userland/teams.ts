@@ -7,8 +7,8 @@
    team.cancel()                               // 收工：取消所有根
 */
 
-import { spawn, store } from 'agent-sdk'
-import type { Agent } from 'agent-sdk'
+import { spawn, store } from '@kernel4632/agent-sdk'
+import type { Agent } from '@kernel4632/agent-sdk'
 
 export function startTeam(opts: { size: number; member: (seat: number) => Agent; task: string; isolation?: 'worktree' }) {
     const idle = store.queue('team-idle', { scope: 'task' })             // 谁闲下来了：队列是唯一通道

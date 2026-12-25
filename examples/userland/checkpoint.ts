@@ -11,7 +11,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import type { JsonStoreWithDefault } from 'agent-sdk'
+import type { JsonStoreWithDefault } from '@kernel4632/agent-sdk'
 
 export type Checkpoint = { id: string; commit: string; message: string }
 

@@ -2,7 +2,7 @@
   integer-at-least——整数边界校验：值必须是不小于 min 的整数（默认 ≥ 1），否则抛清晰错误。
   多处共用（spawn 的 n / limit、repeat 的 times、log search 的 topK / sample 的 n、examples 的入参检查）：
   这几个参数同形状（跑几根 / 并发上限 / 重试上限 / 取几条 / 迭代轮数），校验和报错模板只留这一份。
-  从包根导出（src/index.ts），调用方和 examples 都 import { integerAtLeast } from 'agent-sdk'。
+  从包根导出（src/index.ts），调用方和 examples 都 import { integerAtLeast } from '@kernel4632/agent-sdk'。
 
   调用示例：
     integerAtLeast(opts.times, 'repeat: times')             // 默认 min 1：2.5 / NaN / 0 / -1 / Infinity 都抛：

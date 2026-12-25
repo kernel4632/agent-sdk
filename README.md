@@ -1,13 +1,13 @@
-# agent-sdk
+# @kernel4632/agent-sdk
 
 用 TypeScript 组合任意 agent 结构的编排库。一个 Blueprint 同时是运行时结构、块编辑器数据、可序列化 JSON。
 
-和 agent-core 配对：agent-core 是底层引擎（单次模型调用 + send() 全循环），agent-sdk 是上层开发套件（组合多 agent 软件）。
+和 agent-core 配对：agent-core 是底层引擎（单次模型调用 + send() 全循环），@kernel4632/agent-sdk 是上层开发套件（组合多 agent 软件）。
 
 ## 安装
 
 ```bash
-npm install agent-sdk @kernel4632/agent-core zod
+npm install @kernel4632/agent-sdk @kernel4632/agent-core zod
 ```
 
 要求 Node >= 20（运行时，消费方吃 dist）。开发侧（跑测试 / 直跑 TS）要 Node >= 22.18：type stripping 从这版起默认开启，npm test 的 node --test 才认 *.test.ts（22.15–22.17 会发现零个测试文件、静默全过）；ts-resolve 加载器的 registerHooks 要 22.15。peer 依赖：`@kernel4632/agent-core`（模型调用引擎）、`zod`（工具参数和 store schema）。
@@ -19,8 +19,8 @@ npm install agent-sdk @kernel4632/agent-core zod
 ## 快速上手
 
 ```ts
-import { agent, flow, store, repeat, ask, blueprint } from 'agent-sdk'
-import type { ToolDefinition } from 'agent-sdk'
+import { agent, flow, store, repeat, ask, blueprint } from '@kernel4632/agent-sdk'
+import type { ToolDefinition } from '@kernel4632/agent-sdk'
 import { z } from 'zod'
 
 // 大脑：builder 写 spec（纯数据），instance 跑
@@ -115,7 +115,7 @@ catch 里用判断函数，别 instanceof 满文件飞。
 store 默认 memory。换 sqlite / postgres 等持久化：实现 `StoreBackend`（整值读写）传给 `useBackend`。
 
 ```ts
-import { useBackend } from 'agent-sdk'
+import { useBackend } from '@kernel4632/agent-sdk'
 useBackend({ load: key => db.read(key), save: (key, value) => db.write(key, value) })
 ```
 

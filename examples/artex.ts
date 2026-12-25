@@ -7,8 +7,8 @@
  运行：scripts/run-examples.ts 统一跑（假服务按 system 提示词分派回复）；或设 SDK_* env 接真实模型。
 */
 
-import { agent, flow, store, when, spawn, repeat, ask } from 'agent-sdk'   // 全动词 + 四种 store + agent：渗透闭环全用它
-import type { GraphChange, GraphStore, JsonStore, LogStore, QueueStore } from 'agent-sdk'   // 图变更载荷类型（when<GraphChange> 收窄 addedNodes）+ store 句柄类型（graphTools 工厂参数）
+import { agent, flow, store, when, spawn, repeat, ask } from '@kernel4632/agent-sdk'   // 全动词 + 四种 store + agent：渗透闭环全用它
+import type { GraphChange, GraphStore, JsonStore, LogStore, QueueStore } from '@kernel4632/agent-sdk'   // 图变更载荷类型（when<GraphChange> 收窄 addedNodes）+ store 句柄类型（graphTools 工厂参数）
 import { z } from 'zod'                                      // store schema / 工具 parameters
 import { tool } from './userland/tool.js'                    // userland 工具薄包装（显式泛型保 run 参数推导）
 import { sandboxedBash } from './userland/os-sandbox.js'     // userland 沙箱 bash 工具

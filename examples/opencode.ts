@@ -9,8 +9,8 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_* env 接真实模型。
 */
 
-import { flow, store, when, ask, Agent } from 'agent-sdk'          // flow 编排、json store、Tab 切订阅、审批问人、Agent.from 重建
-import type { AgentSpec, WhenHandle } from 'agent-sdk'             // spec 纯数据类型 + when 句柄类型
+import { flow, store, when, ask, Agent } from '@kernel4632/agent-sdk'          // flow 编排、json store、Tab 切订阅、审批问人、Agent.from 重建
+import type { AgentSpec, WhenHandle } from '@kernel4632/agent-sdk'             // spec 纯数据类型 + when 句柄类型
 import { z } from 'zod'                                            // ask options schema
 import { approvalsFor } from './userland/approvals.js'             // userland 审批持久化（once/always/reject）
 import type { Approval } from './userland/approvals.js'            // 审批记录类型

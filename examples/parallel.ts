@@ -5,7 +5,7 @@
  运行：scripts/run-examples.ts 统一跑；或设 SDK_BASE_URL / SDK_API_KEY / SDK_MODEL 后直接跑。
 */
 
-import { agent, flow, store, spawn } from 'agent-sdk'        // 建 agent、flow 编排、queue 排风格、spawn 三个独立根并行
+import { agent, flow, store, spawn } from '@kernel4632/agent-sdk'        // 建 agent、flow 编排、queue 排风格、spawn 三个独立根并行
 import { model } from './model.js'                           // 共用模型配置（env 指模型服务）
 
 export const parallel = flow('parallel', async context => {

@@ -9,7 +9,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { store } from 'agent-sdk'
+import { store } from '@kernel4632/agent-sdk'
 import { tool } from './tool.js'
 
 export type TaskNotify = (event: 'TaskCreated' | 'TaskCompleted', payload: unknown) => void

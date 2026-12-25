@@ -207,7 +207,7 @@ export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(res
 // 建一个临时目录，把 { 文件名: 内容 } 写进去，返回目录路径。文件监听、memory 文件测试都用它。
 // 文件名带子目录（'.claude/rules/a.md'）时先把父目录建出来，不然 writeFileSync ENOENT。
 export function tempDir(files: Record<string, string> = {}): string {
-    const dir = mkdtempSync(join(tmpdir(), 'agent-sdk-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'kernel4632-agent-sdk-test-'))
     for (const [name, content] of Object.entries(files)) {
         const file = join(dir, name)
         mkdirSync(dirname(file), { recursive: true })

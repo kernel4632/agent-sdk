@@ -7,7 +7,7 @@
       不匹配返回 undefined——服务按发现顺序逐示例试，第一个非 undefined 的回复生效；都没匹配兜底 'ok' 并警告。
   没有 flow 导出的文件（model.ts 这类共用配置）跳过。
   跑法：node --import ./scripts/ts-resolve.mjs scripts/run-examples.ts
-  先 build（examples 导入 'agent-sdk' 解析到 dist），再逐个跑示例，最后汇一张结果表。
+  先 build（examples 导入 '@kernel4632/agent-sdk' 解析到 dist），再逐个跑示例，最后汇一张结果表。
 */
 
 import { spawnSync, execFileSync } from 'node:child_process'
@@ -23,14 +23,14 @@ import { listen } from './listen.ts'                     // listen(0) 包成 pro
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
-// --- 1. 先 build：examples 导入 'agent-sdk'，包出口指 dist ---
+// --- 1. 先 build：examples 导入 '@kernel4632/agent-sdk'，包出口指 dist ---
 const build = spawnSync(process.execPath, [join(root, 'scripts', 'build.ts')], { cwd: root, stdio: 'inherit' })
 if (build.status !== 0) process.exit(build.status ?? 1)
 
 // --- 2. roo 的 checkpoint 要 git 仓库：建一个临时仓库当 workdir ---
-const workdir = mkdtempSync(join(tmpdir(), 'agent-sdk-examples-'))
+const workdir = mkdtempSync(join(tmpdir(), '@kernel4632/agent-sdk-examples-'))
 execFileSync('git', ['init', '--quiet', workdir])
-execFileSync('git', ['-C', workdir, 'config', 'user.email', 'examples@agent-sdk.test'])
+execFileSync('git', ['-C', workdir, 'config', 'user.email', 'examples@kernel4632.agent-sdk.test'])
 execFileSync('git', ['-C', workdir, 'config', 'user.name', 'examples'])
 
 // --- 3. 假模型服务：先建空服务并 listen（baseURL 要 listen 后才有；分派 handler 引用 examples，收集完再挂，见第 6 步）---

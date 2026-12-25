@@ -3,7 +3,7 @@
  全失败时 fallback 兜底。编排层用它取代 agent-core 的 Config.retry（"吃掉 .retry"）。
 
  调用示例：
-   import { repeat, store, agent } from 'agent-sdk'
+   import { repeat, store, agent } from '@kernel4632/agent-sdk'
 
    const inbox = store.queue('inbox')
    const worker = agent('worker').model({ model: 'claude-sonnet-4-5' })

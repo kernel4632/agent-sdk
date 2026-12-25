@@ -2,7 +2,7 @@
  when——唯一订阅 API：响应变化。四种源：store 变更 / 文件 / cron / 生命周期事件。
 
  调用示例：
-   import { when } from 'agent-sdk'
+   import { when } from '@kernel4632/agent-sdk'
 
    // 示例里的 world / done 是 store 句柄（store.json(...) 等工厂产出，见 store.ts）；
    // planner / reporter / cc 是 agent(...) 产出的 agent，instance 是 agent 实例，spec 是它的新 AgentSpec。
@@ -345,7 +345,7 @@ export interface StoreLike extends StoreHandle {
 export type WhenHandle<T = unknown> = Handle<unknown, T | Error> & { ready: Promise<void> }
 
 /** 文件源 payload：event 是 'init'（initial）/ 'add' / 'change' / 'unlink'；content 读不出内容（unlink、或读取失败）时 undefined。
- *  定义单一来源，types.ts 转出口，调用方从 'agent-sdk' 进口。 */
+ *  定义单一来源，types.ts 转出口，调用方从 '@kernel4632/agent-sdk' 进口。 */
 export type FilePayload = { path: string; event: 'init' | 'add' | 'change' | 'unlink'; content: string | undefined }
 
 // --- 订阅零件：四路订阅（subscribeXxx）+ 订阅本体（createSubscription） ---

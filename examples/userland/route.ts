@@ -9,8 +9,8 @@
 */
 
 import { z } from 'zod'
-import { spawn } from 'agent-sdk'
-import type { Agent } from 'agent-sdk'
+import { spawn } from '@kernel4632/agent-sdk'
+import type { Agent } from '@kernel4632/agent-sdk'
 import { tool } from './tool.js'
 
 export function routeTool(subagents: Record<string, () => Agent>, opts: { onEvent?: (event: unknown) => void } = {}) {

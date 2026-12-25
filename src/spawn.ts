@@ -2,7 +2,7 @@
  spawn——独立根：把任务当独立根放出去跑，不阻塞调用方，拿回 Handle（promise + cancel + events）。
 
  调用示例：
-   import { spawn, agent } from 'agent-sdk'
+   import { spawn, agent } from '@kernel4632/agent-sdk'
 
    const worker = agent('worker').model({ model: 'claude-sonnet-4-5' })  // 示例 agent：每根跑它
    const h = spawn(() => worker.run({ intentId: 't1' }))                 // 1 个独立根

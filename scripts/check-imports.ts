@@ -7,7 +7,7 @@
  2. types.ts 是根：自己不能有值导入（LIFECYCLE_EVENTS 这类运行时常量住在这里，别的主体值导入它是安全的，
     只要 types.ts 自己不反向值导入谁——它的运行时图必须是空的）。
  3. 值导入环全是错：记录通道走 utils/recording.ts 叶子，src 现状零值环——再出现环就是错。
- 4. examples/ 的 SDK 导入只认 'agent-sdk'（调用方不深链 src 内部），相对导入只能在 examples 内部，
+ 4. examples/ 的 SDK 导入只认 '@kernel4632/agent-sdk'（调用方不深链 src 内部），相对导入只能在 examples 内部，
     裸包只认 agent-sdk / zod。
   5. 主体文件的类型导入只认 types.ts（类型入口唯一）：types.ts 自己是转出口枢纽、utils 是叶子，两者不受此限。
   6. OP_DEFS 的每个 op 在 store.ts 有 trackOp 记录点（源码出现 op: '<键>' 字样）：加 op 要动四处，
@@ -96,14 +96,14 @@ for (const cycle of cycles) {
     problems.push(`值导入环：${key}`)
 }
 
-// 规则 4：examples 只从 'agent-sdk' 进 SDK，相对导入不出 examples，裸包只认 agent-sdk / zod
+// 规则 4：examples 只从 '@kernel4632/agent-sdk' 进 SDK，相对导入不出 examples，裸包只认 agent-sdk / zod
 if (existsSync(examples)) for (const file of list(examples)) {
     for (const { to, spec } of scan(file)) {
         if (to !== undefined) {
             if (to.startsWith(src)) problems.push(`examples 深链 src：${relative(root, file)} → ${to}`)
             else if (!to.startsWith(examples)) problems.push(`examples 相对导入出了 examples：${relative(root, file)} → ${to}`)
         } else if (!spec.startsWith('node:')) {
-            const allowed = spec === 'agent-sdk' || spec === 'zod'
+            const allowed = spec === '@kernel4632/agent-sdk' || spec === 'zod'
             if (!allowed) {
                 problems.push(`examples 的裸导入只认 agent-sdk / zod：${relative(root, file)} → ${spec}`)
             }

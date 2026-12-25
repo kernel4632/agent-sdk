@@ -1,15 +1,15 @@
 /*
- agent-sdk 唯一公共出口：运行时导出集合（单一来源就是本文件；scripts/expected-exports.ts 从本文件源码解析出验收清单），
- 类型全走 export type * from types.ts。调用方只 import 'agent-sdk'，不深链 src 内部路径。
+ @kernel4632/agent-sdk 唯一公共出口：运行时导出集合（单一来源就是本文件；scripts/expected-exports.ts 从本文件源码解析出验收清单），
+ 类型全走 export type * from types.ts。调用方只 import '@kernel4632/agent-sdk'，不深链 src 内部路径。
  心智模型（agent 是大脑，flow 是接线，store 是记忆，blueprint 是存档）、八主体用法、错误处理表都在 README.md，
  这里不复述。types.ts 是公共类型枢纽：纯公共契约定义在它，主体自己的类型由它转出口（见它的文件头）。
 
  调用示例：
-   import { agent, flow, store, when, spawn, repeat, ask, blueprint } from 'agent-sdk'
-   import { Agent, useBackend, LIFECYCLE_EVENTS } from 'agent-sdk'           // 类重建实例 / 换持久化后端 / 事件名全集
-   import { NonRetryable, Cancelled, AskTimeoutError, isNonRetryable, isCancelled, isAskTimeout } from 'agent-sdk'
-   import { integerAtLeast } from 'agent-sdk'                                        // 入参整数边界校验（spawn / repeat / store / examples 共用一份）
-   import type { AgentSpec, Answer, Handle, PermissionRule, GraphStore, StoreBackend } from 'agent-sdk'
+   import { agent, flow, store, when, spawn, repeat, ask, blueprint } from '@kernel4632/agent-sdk'
+   import { Agent, useBackend, LIFECYCLE_EVENTS } from '@kernel4632/agent-sdk'           // 类重建实例 / 换持久化后端 / 事件名全集
+   import { NonRetryable, Cancelled, AskTimeoutError, isNonRetryable, isCancelled, isAskTimeout } from '@kernel4632/agent-sdk'
+   import { integerAtLeast } from '@kernel4632/agent-sdk'                                        // 入参整数边界校验（spawn / repeat / store / examples 共用一份）
+   import type { AgentSpec, Answer, Handle, PermissionRule, GraphStore, StoreBackend } from '@kernel4632/agent-sdk'
 */
 
 // --- 八个主体 ---
